@@ -14,3 +14,6 @@ macOS_Library_for_PCANUSB_*.tar.gz
 
 # Car DBC lives with the car's firmware, not here
 DAqCAN_FINAL.dbc
+
+# Monitor recordings
+logs/
