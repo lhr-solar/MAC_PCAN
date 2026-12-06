@@ -14,28 +14,32 @@ on:
 
 jobs:
   windows:
-    name: Windows, Python ${{ matrix.python }}${{ matrix.pin && '' || ' (found by setup)' }}
+    name: Windows, ${{ matrix.python && format('Python {0}', matrix.python) || 'whatever Python setup finds' }}
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - python: "3.9"        # oldest supported, passed to setup explicitly
-            pin: true
-          - python: "3.13"       # newest, found by setup on its own via the py launcher
-            pin: false
+        python: ["3.9", "3.13", ""]   # oldest supported, a current one, and none given (py launcher)
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        if: matrix.python != ''
         with:
           python-version: ${{ matrix.python }}
 
       - name: Install with setup.bat
         shell: cmd
         env:
-          PYTHON: ${{ matrix.pin && format('{0}\python.exe', env.pythonLocation) || '' }}
+          PYTHON: ${{ matrix.python != '' && format('{0}\python.exe', env.pythonLocation) || '' }}
         run: setup.bat -AddToPath
+
+      - name: Setup used the intended Python
+        if: matrix.python != ''
+        run: |
+          $v = .venv\Scripts\python -c "import sys; print('%d.%d' % sys.version_info[:2])"
+          Write-Host "venv Python: $v"
+          if ($v -ne "${{ matrix.python }}") { exit 1 }
 
       - name: Commands work from a new terminal (user PATH)
         run: |
@@ -85,7 +89,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install with setup.sh
         run: ./setup.sh
@@ -117,7 +121,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install with setup.sh
         run: ./setup.sh
       - name: Unit tests

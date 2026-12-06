@@ -138,7 +138,8 @@ def check_no_adapter() -> None:
 
     rc, out = run([exe("canrecv"), "--no-reconnect"])
     check(rc == 1 and "Open failed:" in out and "Traceback" not in out, "canrecv reports the missing adapter", out)
-    print("     " + out.strip().splitlines()[-1])
+    print("     " + next(line for line in out.splitlines() if "Open failed:" in line))
+    check("uptime" not in out, "no python-can noise in the output", out)
 
     rc, out = run([exe("bustest"), "--quick"])
     check(rc == 1 and "Could not open" in out and "Traceback" not in out, "bustest reports the missing adapter", out)

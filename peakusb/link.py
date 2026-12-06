@@ -11,6 +11,7 @@ Which python-can interface "auto" picks:
 """
 from __future__ import annotations
 
+import logging
 import platform
 import queue
 import threading
@@ -26,6 +27,10 @@ from .bus import CanError, DeviceNotFound
 from .canbus import to_can_timing
 
 INTERFACES = ("auto", "peakusb", "socketcan", "pcan")
+
+# python-can's pcan warns on every start that, without the `uptime` package, timestamps count from
+# boot. Link re-bases them anyway, and `uptime` needs a C compiler on Windows, so drop that warning.
+logging.getLogger("can.pcan").addFilter(lambda record: "uptime" not in record.getMessage())
 POLL_S = 1.0          # how often bus state is polled from SocketCAN / PCAN-Basic
 
 
@@ -100,8 +105,12 @@ def _open(interface: str, channel: str | None, timing: BitTiming, listen_only: b
         return bus, f"{iface['name']} ({via})"
     if interface == "pcan":
         channel = channel or "PCAN_USBBUS1"
-        bus = can.Bus(interface="pcan", channel=channel, timing=to_can_timing(timing), auto_reset=True,
-                      state=can.BusState.PASSIVE if listen_only else can.BusState.ACTIVE, **kwargs)
+        try:
+            bus = can.Bus(interface="pcan", channel=channel, timing=to_can_timing(timing), auto_reset=True,
+                          state=can.BusState.PASSIVE if listen_only else can.BusState.ACTIVE, **kwargs)
+        except can.CanError as e:
+            raise CanError(f"{channel} through PEAK's driver: {e}. Is the PCAN-USB plugged in, and "
+                           f"PEAK's driver installed?") from e
         return bus, f"{channel} (PEAK driver)"
     if interface == "peakusb":
         bus = can.Bus(interface="peakusb", timing=to_can_timing(timing), listen_only=listen_only,
