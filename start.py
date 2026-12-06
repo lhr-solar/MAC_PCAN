@@ -3,6 +3,7 @@
 
     python3 start.py                        macOS and Linux (Windows: py start.py)
     python3 start.py --bitrate 250k         options go to the CAN monitor (see: canui --help)
+    python3 start.py --bitrate auto         find the bus's bit rate by listening
     python3 start.py --demo                 try the monitor without hardware
     python3 start.py canrecv --bitrate 1M   run another tool instead: canrecv or bustest
 

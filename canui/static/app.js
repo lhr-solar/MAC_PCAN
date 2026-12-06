@@ -171,14 +171,18 @@ function setStatus(st) {
   S.status = st;
   const chip = $("#bus-state");
   let label = "Unknown", tone = "idle";
-  if (st.waiting) { label = "Waiting for adapter"; tone = "idle"; }
+  if (st.detecting) { label = "Detecting bit rate"; tone = "idle"; }
+  else if (st.waiting) { label = "Waiting for adapter"; tone = "idle"; }
   else if (STATE_LABEL[st.state]) [label, tone] = STATE_LABEL[st.state];
   chip.textContent = label; chip.dataset.tone = tone;
 
   const src = st.source === "demo" ? "Simulated bus, no hardware" : st.adapter || "PCAN-USB";
   $("#source").textContent = src + (st.listen_only ? ", listen only" : "");
   const off = st.timing && !st.timing.exact ? ` (${(st.timing.error * 100).toFixed(2)}${NBSP}% off)` : "";
-  $("#bitrate").textContent = fmtInt(st.bitrate) + NBSP + "bit/s" + off;
+  $("#bitrate").textContent = st.detecting
+    ? (st.detecting.trying ? "Trying " + fmtShortRate(st.detecting.trying) : "Detecting")
+    : fmtInt(st.bitrate) + NBSP + "bit/s" + off;
+  $("#bitrate-label").textContent = st.detected ? "Bit rate, detected" : "Bit rate";
   $("#fps").textContent = st.waiting ? "None" : st.fps.toLocaleString("en-US", { maximumFractionDigits: 1 });
   $("#load").textContent = st.waiting ? "None" : (st.load * 100).toFixed(1) + NBSP + "%";
   $("#errs").textContent = st.waiting ? "None" : `rx ${st.rx_err}, tx ${st.tx_err}`;
@@ -302,9 +306,15 @@ function renderIds() {
     if (S.ids.size && S.filter) {
       $("#ids-empty-title").textContent = `Nothing matches “${S.filter}”`;
       $("#ids-empty-body").textContent = "Filter by hex ID (0A0, 18FF50E5) or by a message name from the DBC. Press Escape to clear it.";
+    } else if (st && st.detecting) {
+      const d = st.detecting;
+      $("#ids-empty-title").textContent = "Detecting the bit rate";
+      $("#ids-empty-body").textContent = (d.trying ? `Listening at ${fmtInt(d.trying)}${NBSP}bit/s. ` : "") +
+        (d.note ? d.note + " " : "") +
+        "Each common rate is tried in listen-only mode, so nothing is sent. A node on the bus has to be transmitting.";
     } else if (st && st.waiting) {
       $("#ids-empty-title").textContent = "Waiting for the PCAN-USB";
-      $("#ids-empty-body").textContent = "Plug the adapter in. It is opened at " + fmtInt(st.bitrate) + NBSP + "bit/s as soon as macOS sees it.";
+      $("#ids-empty-body").textContent = "Plug the adapter in. It is opened at " + fmtInt(st.bitrate) + NBSP + "bit/s as soon as your computer sees it.";
     } else {
       $("#ids-empty-title").textContent = "No frames yet";
       $("#ids-empty-body").textContent = st ? `The adapter is listening at ${fmtInt(st.bitrate)}${NBSP}bit/s. Frames show up here the moment a node transmits. Nothing after a few seconds usually means the bit rate does not match.` : "";
@@ -351,11 +361,11 @@ function renderTrace() {
 /* ---- events ------------------------------------------------------------------------ */
 function eventLabel(ev) {
   if (ev.kind === "state") return (STATE_LABEL[ev.state] || [ev.state])[0];
-  return { overrun: "Overrun", disconnected: "Adapter lost", reconnected: "Adapter connected", restarted: "Left bus-off", warning: "USB warning", dbc: "DBC loaded", "dbc-error": "DBC problem" }[ev.kind] || ev.kind;
+  return { overrun: "Overrun", disconnected: "Adapter lost", reconnected: "Adapter connected", restarted: "Left bus-off", warning: "USB warning", dbc: "DBC loaded", "dbc-error": "DBC problem", detecting: "Detecting bit rate", detected: "Bit rate found", "detect-failed": "Bit rate not found yet" }[ev.kind] || ev.kind;
 }
 function eventTone(ev) {
   if (ev.kind === "state") return (STATE_LABEL[ev.state] || [0, ""])[1];
-  return ["overrun", "disconnected", "warning", "dbc-error"].includes(ev.kind) ? "bad" : "ok";
+  return ["overrun", "disconnected", "warning", "dbc-error", "detect-failed"].includes(ev.kind) ? "bad" : "ok";
 }
 function renderEventCount() {
   const bad = S.events.filter((e) => eventTone(e) === "bad").length;
@@ -728,10 +738,25 @@ window.addEventListener("drop", (e) => {
 const dlg = $("#settings");
 let previewTimer = null;
 
+function setRateChoice(text) {
+  const sel = $("#set-rate");
+  const preset = [...sel.options].some((o) => o.value === text && o.value !== "custom");
+  sel.value = preset ? text : "custom";
+  $("#set-bitrate").value = preset ? "" : text;
+  syncRateFields();
+}
+function syncRateFields() {
+  const choice = $("#set-rate").value;
+  $("#set-custom").hidden = choice !== "custom";
+  $("#set-sp").disabled = choice === "auto";
+  $("#set-timing-fld").hidden = choice === "auto";
+  $("#settings-apply").textContent = choice === "auto" ? "Detect and connect" : "Apply and reconnect";
+}
+
 function openSettings() {
   const st = S.status;
   if (st) {
-    $("#set-bitrate").value = st.timing.exact ? fmtShortRate(st.bitrate) : String(Math.round(st.requested));
+    setRateChoice(st.detecting ? "auto" : st.timing.exact ? fmtShortRate(st.bitrate) : String(Math.round(st.requested)));
     $("#set-listen").checked = !!st.listen_only;
   }
   $("#set-timing").value = "";
@@ -742,14 +767,31 @@ function openSettings() {
 function fmtShortRate(r) { return r % 1000000 === 0 ? r / 1000000 + "M" : r % 1000 === 0 ? r / 1000 + "k" : String(Math.round(r)); }
 
 function settingsBody() {
+  const choice = $("#set-rate").value;
+  const listen_only = $("#set-listen").checked;
+  if (choice === "auto") return { bitrate: "auto", listen_only };
   const timing = $("#set-timing").value.trim();
-  return timing ? { timing, listen_only: $("#set-listen").checked }
-    : { bitrate: $("#set-bitrate").value.trim() || "500k", sample_point: $("#set-sp").value, listen_only: $("#set-listen").checked };
+  if (timing) return { timing, listen_only };
+  const bitrate = choice === "custom" ? $("#set-bitrate").value.trim() : choice;
+  return { bitrate, sample_point: $("#set-sp").value, listen_only };
 }
 
 async function preview() {
   const box = $("#set-preview");
   const body = settingsBody();
+  if (body.bitrate === "auto") {
+    box.dataset.tone = "";
+    box.innerHTML = `<span class="preview__line">Listens at 500k, 250k, 1M, 125k, 800k, 100k, 50k, 20k and 10k in turn, in listen-only mode so it never disturbs the bus, and connects at the first rate where valid frames arrive. Usually takes a second or two.</span>` +
+      `<span class="preview__line">A node on the bus has to be transmitting. If none is, it keeps listening until one starts.</span>`;
+    $("#settings-apply").disabled = false;
+    return;
+  }
+  if (body.bitrate === "") {
+    box.dataset.tone = "";
+    box.innerHTML = `<span class="preview__line">Type any rate: 83.333k, 33333, 0.5M. Rates the adapter can't hit exactly show the nearest ones it can.</span>`;
+    $("#settings-apply").disabled = true;
+    return;
+  }
   const q = new URLSearchParams(body.timing ? { timing: body.timing } : { bitrate: body.bitrate, sample_point: body.sample_point });
   try {
     const r = await fetch("/api/timing?" + q);
@@ -774,9 +816,14 @@ async function preview() {
 function schedulePreview() { clearTimeout(previewTimer); previewTimer = setTimeout(preview, 200); }
 ["#set-bitrate", "#set-timing"].forEach((s) => $(s).addEventListener("input", schedulePreview));
 $("#set-sp").addEventListener("change", preview);
+$("#set-rate").addEventListener("change", () => {
+  syncRateFields();
+  if ($("#set-rate").value === "custom") $("#set-bitrate").focus();
+  preview();
+});
 $("#set-preview").addEventListener("click", (e) => {
   const b = e.target.closest("[data-rate]");
-  if (b) { $("#set-bitrate").value = b.dataset.rate; $("#set-timing").value = ""; preview(); }
+  if (b) { setRateChoice(fmtShortRate(Number(b.dataset.rate))); $("#set-timing").value = ""; preview(); }
 });
 $("#settings-cancel").addEventListener("click", () => dlg.close());
 $("#settings-form").addEventListener("submit", async (e) => {

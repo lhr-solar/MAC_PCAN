@@ -183,6 +183,56 @@ def test_link_without_reconnect_stops():
         link.close()
 
 
+# ---- bit-rate detection --------------------------------------------------------------
+
+class RateBus(can.BusABC):
+    """A bus that only decodes at one rate, like a real one: frames every 10 ms at `rate`, nothing
+    at any other. Records the rates and modes it was opened with."""
+    opened = []
+
+    def __init__(self, timing, listen_only, rate=125_000):
+        RateBus.opened.append((timing.bitrate, listen_only))
+        self.ok = abs(timing.bitrate - rate) < 1
+        self.channel_info = "rate bus"
+        super().__init__(channel="rate")
+
+    def _recv_internal(self, timeout):
+        time.sleep(min(timeout or 0, 0.01))
+        if self.ok:
+            return can.Message(arbitration_id=0x123, data=b"\x01", timestamp=time.time()), False
+        return None, False
+
+    def send(self, msg, timeout=None):
+        raise can.CanOperationError("not used")
+
+
+def test_detect_finds_the_rate_listening_only():
+    from peakusb.detect import COMMON_RATES, detect_bitrate
+    RateBus.opened = []
+    tried = []
+    found = detect_bitrate(dwell=0.3, factory=lambda t, lo: RateBus(t, lo), on_try=tried.append)
+    assert found.bitrate == 125_000, found
+    assert tried == list(COMMON_RATES[:COMMON_RATES.index(125_000) + 1])      # stopped once found
+    assert all(lo for _, lo in RateBus.opened), "detection must only ever listen"
+    assert found.frames[500_000] == 0 and found.frames[125_000] >= 3
+    assert "125,000 bit/s" in found.describe()
+
+
+def test_detect_reports_a_silent_bus():
+    from peakusb.detect import detect_bitrate
+    found = detect_bitrate([500_000, 250_000], dwell=0.1,
+                           factory=lambda t, lo: RateBus(t, lo, rate=1))   # never decodes
+    assert found.bitrate is None and found.frames == {500_000: 0, 250_000: 0}
+    assert "no frames at 500k, 250k" in found.describe()
+
+
+def test_detect_can_be_cancelled():
+    from peakusb.detect import detect_bitrate
+    stop = threading.Event()
+    stop.set()
+    assert detect_bitrate(stop=stop, factory=lambda t, lo: RateBus(t, lo)).frames == {}
+
+
 # ---- SocketCAN configuration ---------------------------------------------------------
 
 # `ip -details -json link show can0` for a PCAN-USB on the kernel's peak_usb driver

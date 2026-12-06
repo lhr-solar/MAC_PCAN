@@ -59,12 +59,18 @@ That's the only script. The first time, it:
 After that, the same command opens the monitor straight away. It reinstalls only when it needs
 to, for example after a `git pull` that changes the dependencies, or after a Python upgrade.
 
-Set `--bitrate` to whatever the bus runs at (default 500k). Every node on the bus must use the same
-rate, or nothing will decode.
+Set `--bitrate` to whatever the bus runs at (default 500k), or let it find out: `--bitrate auto`
+listens at each common rate (500k, 250k, 1M, 125k, 800k, 100k, 50k, 20k, 10k) and connects at the
+one where frames arrive. It listens in listen-only mode, so it never disturbs the bus, but a node
+has to be transmitting. Every node on the bus must use the same rate, or nothing will decode.
+
+In the monitor, the **Bit rate** button does the same: pick a common rate from the list,
+**Detect automatically**, or **Custom…** to type any rate (83.333k, 33333, …).
 
 | Command | What it does |
 |---|---|
 | `python3 start.py --demo` | Simulated bus, to try the monitor without hardware |
+| `python3 start.py --bitrate auto` | Find the bus's bit rate by listening, then connect at it |
 | `python3 start.py --bitrate 250k --listen-only` | Any monitor option (`canui --help` lists them) |
 | `python3 start.py canrecv --bitrate 500k` | The command-line tool instead of the monitor (also `bustest`) |
 | `python3 start.py --setup-only` | Install or update, then stop |
@@ -169,6 +175,7 @@ folder where it lives.
 
 ```sh
 canrecv --bitrate 500k                 # print every frame
+canrecv --bitrate auto                 # find the rate first (a node must be transmitting)
 canrecv --bitrate 500k --log run1.csv  # also save to CSV
 canrecv --send 123#DEADBEEF            # send a frame (ID 0x123), then keep listening
 canrecv --rates 150k:600k              # list the bit rates the adapter can hit exactly
@@ -220,6 +227,7 @@ Other tests: `./flash_board.sh can_fd` flashes `can_fd_test.c`, which sends `CAN
 | Windows: `PCAN-USB is not usable through libusb` | Install PEAK's driver (see [Before the first run](#before-the-first-run)). The tools then use it automatically. |
 | Nothing shows up | Is the board powered and running? Is the bit rate right? Are CAN_H and CAN_L swapped? Is there termination? |
 | Error counters keep climbing | Usually the wrong bit rate or missing termination. |
+| Auto-detect never finds a rate | Nothing is transmitting, the bus runs at an uncommon rate (use **Custom…**), or CAN_H and CAN_L are swapped. |
 | "Lost the connection to the UI server" on the page | The monitor program stopped. Run `python3 start.py` again and reload the page. |
 | The board sends the same frame thousands of times a second | You're in `--listen-only` mode with no other node on the bus. Listen-only doesn't acknowledge frames, so the board keeps resending. Run without it. |
 | Warning that the bit rate is "% off" | The adapter can't hit that rate exactly (see below). |
@@ -230,6 +238,10 @@ The PCAN-USB's clock is fixed at 8 MHz on every OS, so it can only hit some rate
 500k, 250k, 125k, 100k, 50k and many others (`canrecv --rates 200k:220k` lists the exact rates in a
 range). Ask for any other rate and it picks the closest it can and shows how far off it is. Up to
 about 1% usually still works on a bench. For a real network, pick an exact rate.
+
+Auto-detect only tries the common rates listed above. For anything else (83.333k, 33.333k, …),
+choose **Custom…** or pass the rate to `--bitrate`. From Python:
+`peakusb.detect.detect_bitrate().bitrate` gives the rate, or `None` if nothing was heard.
 
 ---
 

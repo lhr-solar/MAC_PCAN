@@ -8,6 +8,7 @@ Run with the Python in .venv (made by start.py), so the installed commands are f
     .venv/bin/python tests/smoke.py socketcan    Linux, vcan0 created and down: setup through sudo,
                                                  frames both ways, error frames, unplug and replug
     .venv/bin/python tests/smoke.py start        start.py --demo opens a working monitor
+    .venv/bin/python tests/smoke.py detect       canui --bitrate auto, a wrong rate, detecting again
 """
 from __future__ import annotations
 
@@ -121,6 +122,56 @@ def check_canui() -> None:
             proc.kill()
             out = proc.communicate()[0]
     check("Traceback" not in out, "canui logged no errors", out)
+
+
+def _wait_status(base: str, pred, timeout: float) -> dict:
+    deadline, st = time.monotonic() + timeout, {}
+    while time.monotonic() < deadline:
+        try:
+            st = json.loads(_http(base + "/api/status")[1])
+            if pred(st):
+                return st
+        except OSError:
+            pass
+        time.sleep(0.3)
+    return st
+
+
+def check_detect() -> None:
+    port, folder = _free_port(), tempfile.mkdtemp()
+    proc = subprocess.Popen([exe("canui"), "--demo", "--bitrate", "auto", "--no-browser", "--port", str(port),
+                             "--dir", folder], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV)
+    base = f"http://127.0.0.1:{port}"
+    try:
+        st = _wait_status(base, lambda st: st["detected"] and st["fps"] > 0, 30)
+        check(st.get("detected") and st["bitrate"] == 500_000 and st["detecting"] is None,
+              "--bitrate auto found the simulated bus's 500 kbit/s", str(st))
+
+        _http(base + "/api/config", {"bitrate": "250k", "listen_only": False})
+        st = _wait_status(base, lambda st: st["state"] == "error-passive", 10)
+        time.sleep(1.5)
+        st = json.loads(_http(base + "/api/status")[1])
+        check(st["bitrate"] == 250_000 and not st["detected"] and st["fps"] == 0 and st["state"] == "error-passive",
+              "at the wrong rate: no frames, error-passive", str(st))
+
+        _http(base + "/api/config", {"bitrate": "auto", "listen_only": True})
+        seen = _wait_status(base, lambda st: st["detecting"] is not None, 5)
+        check(seen.get("detecting") is not None and not seen.get("waiting"), "status shows detection running",
+              str(seen))
+        st = _wait_status(base, lambda st: st["detected"] and st["fps"] > 0, 30)
+        check(st.get("bitrate") == 500_000 and st.get("listen_only"), "detected again from the page, kept listen-only",
+              str(st))
+        snap = _stream_until(base + "/api/stream", lambda m: m.get("type") == "snapshot", 5)
+        kinds = [e["kind"] for e in snap["events"]]
+        check("detected" in kinds and "detecting" in kinds, "detection shows in the event log", str(kinds))
+    finally:
+        proc.terminate()
+        try:
+            out = proc.communicate(timeout=10)[0]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out = proc.communicate()[0]
+    check("Detecting the bit rate" in out and "Traceback" not in out, "canui output is clean", out)
 
 
 def _stop_tree(proc: subprocess.Popen) -> str:
@@ -255,9 +306,22 @@ def check_socketcan() -> None:
         sender.wait(10)
     check(msg is not None and msg.arbitration_id == 0x7FF and bytes(msg.data) == b"\xca\xfe", "canrecv --send reaches the bus")
 
+    # vcan has no bit rate, so any rate "works": this covers the plumbing (listen-only setup through
+    # ip link, then reconnecting at the found rate), not the choice of rate (see tests/test_link.py)
+    with can.Bus(interface="socketcan", channel="vcan0") as peer:
+        det = subprocess.Popen([exe("canrecv"), "--channel", "vcan0", "--bitrate", "auto"], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, env=ENV)
+        for _ in range(100):
+            peer.send(can.Message(arbitration_id=0x321, data=b"\x01", is_extended_id=False))
+            time.sleep(0.05)
+        det.send_signal(signal.SIGINT)
+        out = det.communicate(timeout=10)[0]
+    print(out.rstrip()[-600:])
+    check("Found 500,000 bit/s" in out and "321" in out, "canrecv --bitrate auto over SocketCAN", out)
+
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     {"canui": check_canui, "no-adapter": check_no_adapter, "socketcan": check_socketcan,
-     "start": check_start}.get(
+     "start": check_start, "detect": check_detect}.get(
         what, lambda: sys.exit(__doc__))()

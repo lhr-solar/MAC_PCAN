@@ -3,6 +3,10 @@
 Frames follow demo.dbc. Sending PcCommand (0x300) with RequestMode changes the simulated
 VCU state in VcuHeartbeat, so a round trip can be seen. After 20 s it goes error-warning for
 3 s, reported the way real adapters report it: as SocketCAN error frames.
+
+The simulated bus runs at 500 kbit/s. At any other rate nothing decodes, as on a real bus: no
+frames, and (unless listen-only) the error counters climb to error-passive. So --bitrate auto and
+the page's "Detect automatically" can be tried here too.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ from peakusb import canerr
 from peakusb.bittiming import calc
 
 DBC_PATH = Path(__file__).with_name("demo.dbc")
+RATE = 500_000
 
 
 class DemoBus(can.BusABC):
@@ -48,6 +53,10 @@ class DemoBus(can.BusABC):
         self._put(can_id, data, err=True)
 
     def _run(self):
+        if abs(self.timing.bitrate - RATE) > RATE * 0.01:     # wrong rate: nothing gets through
+            if not self.listen_only and not self._stop.wait(0.3):
+                self._state("error-passive", 135)
+            return
         next_due = {"motor": 0.0, "pack": 0.0, "temps": 0.0, "hb": 0.0}
         warned = False
         while not self._stop.is_set():

@@ -7,6 +7,7 @@ Reconnects by itself if the adapter drops off USB, and recovers from bus-off.
 Examples:
     canrecv                                  # 500 kbit/s
     canrecv --bitrate 250k
+    canrecv --bitrate auto                   # find the rate by listening (a node must be transmitting)
     canrecv --bitrate 208333 --sample-point 0.75
     canrecv --timing brp=2,tseg1=14,tseg2=4,sjw=4
     canrecv --btr 0x011F                     # PCAN-Basic BTR0BTR1 value
@@ -18,9 +19,11 @@ import argparse
 import csv
 import signal
 import sys
+import time
 
 from peakusb import (BitTiming, CanError, Event, Link, Message, calc, exact_rates, parse_bitrate,
                      parse_timing)
+from peakusb.detect import detect_bitrate, is_auto, short_rate
 from peakusb.link import list_adapters
 
 
@@ -34,9 +37,38 @@ def parse_frame(text: str):
     return can_id, bytes.fromhex(payload.replace(".", "")), extended, False
 
 
+def detect(args) -> float:
+    """Listen at each common rate until frames arrive; Ctrl+C gives up."""
+    extra = {"device_id": args.device_id} if args.device_id is not None else {}
+    print("Detecting the bit rate (listen-only, nothing is sent):", end=" ", flush=True)
+    told = False
+    try:
+        while True:
+            try:
+                found = detect_bitrate(interface=args.interface, channel=args.channel,
+                                       on_try=lambda r: print(short_rate(r), end=" ", flush=True), **extra)
+            except CanError as e:
+                if not told:
+                    print(f"\n  {e}; waiting for it", end=" ", flush=True)
+                    told = True
+                time.sleep(1.0)
+                continue
+            if found.bitrate is not None:
+                print(f"\nFound {found.describe()}")
+                return found.bitrate
+            if not told:
+                print("\n  nothing heard yet. Is a node transmitting? Still listening (Ctrl+C to stop):",
+                      end=" ", flush=True)
+                told = True
+    except KeyboardInterrupt:
+        print("\nNo bit rate found.")
+        sys.exit(1)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bitrate", default="500k", help="any rate, e.g. 500k, 1M, 208333 (default 500k)")
+    ap.add_argument("--bitrate", default="500k", help="any rate, e.g. 500k, 1M, 208333, or auto to detect "
+                    "it by listening (default 500k)")
     ap.add_argument("--sample-point", type=float, help="e.g. 0.875 (default per CiA)")
     ap.add_argument("--timing", help="explicit timing: brp=N,tseg1=N,tseg2=N[,sjw=N] (8 MHz clock)")
     ap.add_argument("--btr", help="explicit BTR0BTR1 value, e.g. 0x011F")
@@ -73,7 +105,7 @@ def main():
         timing = parse_timing(args.timing)
         target = timing.bitrate
     else:
-        target = parse_bitrate(args.bitrate)
+        target = detect(args) if is_auto(args.bitrate) else parse_bitrate(args.bitrate)
         timing = calc(target, args.sample_point)
         if args.sample_point is None and abs(timing.error(target)) > 1e-9:
             # rate can't be hit exactly: favour the sample point that leaves the most resync margin

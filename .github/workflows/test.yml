@@ -73,6 +73,9 @@ jobs:
       - name: start.py opens the monitor
         run: .venv\Scripts\python tests\smoke.py start
 
+      - name: Bit-rate detection (simulated bus)
+        run: .venv\Scripts\python tests\smoke.py detect
+
       - name: Install PEAK's PCAN-Basic DLL (what PEAK's driver setup puts in System32)
         run: |
           Invoke-WebRequest https://www.peak-system.com/fileadmin/media/files/PCAN-Basic.zip -OutFile "$env:RUNNER_TEMP\pcan.zip"
@@ -122,6 +125,9 @@ jobs:
       - name: start.py opens the monitor
         run: .venv/bin/python tests/smoke.py start
 
+      - name: Bit-rate detection (simulated bus)
+        run: .venv/bin/python tests/smoke.py detect
+
       - name: Virtual CAN interface, down like a freshly plugged adapter
         run: |
           sudo modprobe vcan || { sudo apt-get update -qq && sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe vcan; }
@@ -151,3 +157,5 @@ jobs:
         run: .venv/bin/python tests/smoke.py canui
       - name: start.py opens the monitor
         run: .venv/bin/python tests/smoke.py start
+      - name: Bit-rate detection (simulated bus)
+        run: .venv/bin/python tests/smoke.py detect
