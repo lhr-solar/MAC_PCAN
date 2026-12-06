@@ -1,7 +1,12 @@
-"""A simulated bus with the same interface as peakusb.PCANUSB, for trying the UI without hardware.
+"""A simulated bus (a python-can Bus), for trying the UI without hardware.
 
 Frames follow demo.dbc. Sending PcCommand (0x300) with RequestMode changes the simulated
-VCU state in VcuHeartbeat, so a round trip can be seen.
+VCU state in VcuHeartbeat, so a round trip can be seen. After 20 s it goes error-warning for
+3 s, reported the way real adapters report it: as SocketCAN error frames.
+
+The simulated bus runs at 500 kbit/s. At any other rate nothing decodes, as on a real bus: no
+frames, and (unless listen-only) the error counters climb to error-passive. So --bitrate auto and
+the page's "Detect automatically" can be tried here too.
 """
 from __future__ import annotations
 
@@ -13,38 +18,45 @@ import threading
 import time
 from pathlib import Path
 
-from peakusb import Event, Message
+import can
+
+from peakusb import canerr
 from peakusb.bittiming import calc
 
 DBC_PATH = Path(__file__).with_name("demo.dbc")
+RATE = 500_000
 
 
-class DemoBus:
-    def __init__(self, bitrate=500_000, *, timing=None, listen_only=False, **_):
-        self.timing = timing or calc(bitrate)
-        self.requested_bitrate = self.timing.bitrate
+class DemoBus(can.BusABC):
+    def __init__(self, channel="demo", timing=None, listen_only=False, **kwargs):
+        self.timing = timing or calc(500_000)
         self.listen_only = listen_only
-        self.serial, self.hw_rev = 0x00D3_0000, 0
-        self.reconnects = self.rx_frames = self.dropped = 0
-        self.state, self.rx_errors, self.tx_errors = "error-active", 0, 0
-        self.connected = True
+        self.channel_info = "Simulated bus, no hardware"
         self._q: queue.Queue = queue.Queue()
         self._stop = threading.Event()
         self._t0 = time.monotonic()
         self._vcu_state = 1
         self._alive = 0
+        super().__init__(channel=channel, **kwargs)
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
     def _now(self) -> float:
         return time.monotonic() - self._t0
 
-    def _put(self, can_id, data, ext=False):
-        self.rx_frames += 1
-        self._q.put(Message(can_id, bytes(data), is_extended=ext, dlc=len(data),
-                            timestamp=self._now(), host_time=time.time()))
+    def _put(self, can_id, data, ext=False, err=False):
+        self._q.put(can.Message(timestamp=time.time(), arbitration_id=can_id, data=bytes(data),
+                                is_extended_id=ext, is_error_frame=err, dlc=len(data)))
+
+    def _state(self, state, rx_err):
+        can_id, data = canerr.state_frame(state, rx_err, 0)
+        self._put(can_id, data, err=True)
 
     def _run(self):
+        if abs(self.timing.bitrate - RATE) > RATE * 0.01:     # wrong rate: nothing gets through
+            if not self.listen_only and not self._stop.wait(0.3):
+                self._state("error-passive", 135)
+            return
         next_due = {"motor": 0.0, "pack": 0.0, "temps": 0.0, "hb": 0.0}
         warned = False
         while not self._stop.is_set():
@@ -70,37 +82,23 @@ class DemoBus:
                 self._put(0x18FF50E5, bytes((self._alive, self._vcu_state)), ext=True)
             if not warned and t > 20:
                 warned = True
-                self.rx_errors = 96
-                self.state = "error-warning"
-                self._q.put(Event("state", "error-warning", state=self.state, rx_err=96, tx_err=0,
-                                  timestamp=t, host_time=time.time()))
-                threading.Timer(3.0, self._recover).start()
+                self._state("error-warning", 96)
+                threading.Timer(3.0, self._state, ("error-active", 0)).start()
             time.sleep(0.002)
 
-    def _recover(self):
-        self.rx_errors, self.state = 0, "error-active"
-        self._q.put(Event("state", "error-active", state=self.state, timestamp=self._now(), host_time=time.time()))
-
-    # ---- PCANUSB interface ----
-    def recv(self, timeout=None, events=True):
+    def _recv_internal(self, timeout):
         try:
-            item = self._q.get(timeout=timeout)
+            return self._q.get(timeout=timeout), False
         except queue.Empty:
-            return None
-        if not events and isinstance(item, Event):
-            return None
-        return item
+            return None, False
 
-    def send(self, arbitration_id, data=b"", *, is_extended=None, is_remote=False, dlc=None, single_shot=False):
+    def send(self, msg, timeout=None):
         if self.listen_only:
-            from peakusb import CanError
-            raise CanError("adapter is in listen-only mode")
-        if arbitration_id == 0x300 and len(data) >= 4 and data[3] in (1, 2):
+            raise can.CanOperationError("adapter is in listen-only mode")
+        data = bytes(msg.data)
+        if msg.arbitration_id == 0x300 and len(data) >= 4 and data[3] in (1, 2):
             self._vcu_state = data[3]
 
-    @property
-    def now(self) -> float:
-        return self._now()
-
-    def close(self):
+    def shutdown(self):
+        super().shutdown()
         self._stop.set()

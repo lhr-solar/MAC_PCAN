@@ -90,7 +90,7 @@ class ProtocolError(Exception):
     pass
 
 
-@dataclass(slots=True)
+@dataclass
 class Message:
     arbitration_id: int
     data: bytes = b""
@@ -106,7 +106,7 @@ class Message:
         return f"{self.timestamp:12.6f}  {ident}  [{self.dlc}]  {data}"
 
 
-@dataclass(slots=True)
+@dataclass
 class Event:
     """Non-frame notification: bus state change, overrun, disconnect, reconnect, restart."""
     kind: str                 # 'state' | 'overrun' | 'disconnected' | 'reconnected' | 'restarted' | 'warning'

@@ -1,0 +1,161 @@
+# Installs and tests everything without CAN hardware, on the platforms teammates use.
+# Windows and Linux run on every push. macOS is manual (Actions > test > Run workflow) because macOS
+# minutes cost 10x on private repos, and it gets tested locally anyway.
+name: test
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run on macOS
+        type: boolean
+        default: false
+
+jobs:
+  windows:
+    name: Windows, ${{ matrix.python && format('Python {0}', matrix.python) || 'whatever Python setup finds' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13", ""]   # oldest supported, a current one, and none given (py launcher)
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        if: matrix.python != ''
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install with start.py
+        run: |
+          if ("${{ matrix.python }}") { python start.py --setup-only --add-to-path } else { py start.py --setup-only --add-to-path }
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Second run is quick and quiet
+        run: |
+          $out = .venv\Scripts\python start.py --setup-only 2>&1 | Out-String
+          if ($LASTEXITCODE) { exit 1 }
+          if ($out.Trim()) { Write-Host $out; exit 1 }
+
+      - name: Setup used the intended Python
+        if: matrix.python != ''
+        run: |
+          $v = .venv\Scripts\python -c "import sys; print('%d.%d' % sys.version_info[:2])"
+          Write-Host "venv Python: $v"
+          if ($v -ne "${{ matrix.python }}") { exit 1 }
+
+      - name: Commands work from a new terminal (user PATH)
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+          Get-Command canui, canrecv, bustest | Format-Table Name, Source -AutoSize
+          canrecv --rates 495k:505k
+          if ($LASTEXITCODE) { exit 1 }
+          bustest --help | Select-Object -First 1
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Unit tests
+        run: |
+          .venv\Scripts\python tests\test_peakusb.py
+          if ($LASTEXITCODE) { exit 1 }
+          .venv\Scripts\python tests\test_link.py
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: No adapter, no PEAK driver (falls back to libusb)
+        env:
+          EXPECT_INTERFACE: peakusb
+        run: .venv\Scripts\python tests\smoke.py no-adapter
+
+      - name: canui demo end to end
+        run: .venv\Scripts\python tests\smoke.py canui
+
+      - name: start.py opens the monitor
+        run: .venv\Scripts\python tests\smoke.py start
+
+      - name: Bit-rate detection (simulated bus)
+        run: .venv\Scripts\python tests\smoke.py detect
+
+      - name: Install PEAK's PCAN-Basic DLL (what PEAK's driver setup puts in System32)
+        run: |
+          Invoke-WebRequest https://www.peak-system.com/fileadmin/media/files/PCAN-Basic.zip -OutFile "$env:RUNNER_TEMP\pcan.zip"
+          Expand-Archive "$env:RUNNER_TEMP\pcan.zip" "$env:RUNNER_TEMP\pcan"
+          $dll = Get-ChildItem "$env:RUNNER_TEMP\pcan" -Recurse -Filter PCANBasic.dll |
+                 Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $dll) { Get-ChildItem "$env:RUNNER_TEMP\pcan" -Recurse | Select-Object FullName; exit 1 }
+          Write-Host "Using $($dll.FullName)"
+          Copy-Item $dll.FullName "$env:WINDIR\System32\"
+
+      - name: No adapter, PEAK driver present (uses pcan)
+        env:
+          EXPECT_INTERFACE: pcan
+        run: .venv\Scripts\python tests\smoke.py no-adapter
+
+      - name: Uninstall
+        run: |
+          python start.py --uninstall
+          if ($LASTEXITCODE -or (Test-Path .venv)) { exit 1 }
+
+  linux:
+    name: Linux (Ubuntu), SocketCAN on vcan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install with start.py
+        run: python3 start.py --setup-only --add-to-path
+
+      - name: Second run is quick and quiet
+        run: test -z "$(python3 start.py --setup-only 2>&1)"
+
+      - name: Unit tests
+        run: |
+          .venv/bin/python tests/test_peakusb.py
+          .venv/bin/python tests/test_link.py
+
+      - name: No adapter (SocketCAN, no interface yet)
+        env:
+          EXPECT_INTERFACE: socketcan
+        run: .venv/bin/python tests/smoke.py no-adapter
+
+      - name: canui demo end to end
+        run: .venv/bin/python tests/smoke.py canui
+
+      - name: start.py opens the monitor
+        run: .venv/bin/python tests/smoke.py start
+
+      - name: Bit-rate detection (simulated bus)
+        run: .venv/bin/python tests/smoke.py detect
+
+      - name: Virtual CAN interface, down like a freshly plugged adapter
+        run: |
+          sudo modprobe vcan || { sudo apt-get update -qq && sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe vcan; }
+          sudo ip link add dev vcan0 type vcan
+
+      - name: SocketCAN end to end (setup via sudo, frames, error frames, unplug and replug)
+        run: .venv/bin/python tests/smoke.py socketcan
+
+  macos:
+    name: macOS
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install with start.py
+        run: python3 start.py --setup-only
+      - name: Unit tests
+        run: |
+          .venv/bin/python tests/test_peakusb.py
+          .venv/bin/python tests/test_link.py
+      - name: No adapter
+        env:
+          EXPECT_INTERFACE: peakusb
+        run: .venv/bin/python tests/smoke.py no-adapter
+      - name: canui demo end to end
+        run: .venv/bin/python tests/smoke.py canui
+      - name: start.py opens the monitor
+        run: .venv/bin/python tests/smoke.py start
+      - name: Bit-rate detection (simulated bus)
+        run: .venv/bin/python tests/smoke.py detect

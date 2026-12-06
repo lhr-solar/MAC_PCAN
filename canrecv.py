@@ -1,29 +1,30 @@
 #!/usr/bin/env python3
-"""Receive (and optionally send) classic CAN frames with a PCAN-USB on macOS.
+"""Receive (and optionally send) classic CAN frames with a PCAN-USB on macOS, Linux or Windows.
 
-Talks to the adapter directly over libusb, no MacCAN/PCBUSB library needed.
+macOS: talks to the adapter directly over libusb. Linux: SocketCAN. Windows: PEAK's driver.
 Reconnects by itself if the adapter drops off USB, and recovers from bus-off.
 
 Examples:
-    python3 canrecv.py                                  # 500 kbit/s
-    python3 canrecv.py --bitrate 250k
-    python3 canrecv.py --bitrate 208333 --sample-point 0.75
-    python3 canrecv.py --timing brp=2,tseg1=14,tseg2=4,sjw=4
-    python3 canrecv.py --btr 0x011F                     # PCAN-Basic BTR0BTR1 value
-    python3 canrecv.py --rates 190k:230k                # bit rates the PCAN-USB hits exactly
-    python3 canrecv.py --listen-only --log run1.csv
-    python3 canrecv.py --send 123#DEADBEEF --send 18FF0001#0102
+    canrecv                                  # 500 kbit/s
+    canrecv --bitrate 250k
+    canrecv --bitrate auto                   # find the rate by listening (a node must be transmitting)
+    canrecv --bitrate 208333 --sample-point 0.75
+    canrecv --timing brp=2,tseg1=14,tseg2=4,sjw=4
+    canrecv --btr 0x011F                     # PCAN-Basic BTR0BTR1 value
+    canrecv --rates 190k:230k                # bit rates the PCAN-USB hits exactly
+    canrecv --listen-only --log run1.csv
+    canrecv --send 123#DEADBEEF --send 18FF0001#0102
 """
 import argparse
 import csv
 import signal
 import sys
-from pathlib import Path
+import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from peakusb import (PCANUSB, BitTiming, CanError, Event, Message, calc, exact_rates,  # noqa: E402
-                     list_devices, parse_bitrate, parse_timing)
+from peakusb import (BitTiming, CanError, Event, Link, Message, calc, exact_rates, parse_bitrate,
+                     parse_timing)
+from peakusb.detect import detect_bitrate, is_auto, short_rate
+from peakusb.link import list_adapters
 
 
 def parse_frame(text: str):
@@ -36,9 +37,38 @@ def parse_frame(text: str):
     return can_id, bytes.fromhex(payload.replace(".", "")), extended, False
 
 
+def detect(args) -> float:
+    """Listen at each common rate until frames arrive; Ctrl+C gives up."""
+    extra = {"device_id": args.device_id} if args.device_id is not None else {}
+    print("Detecting the bit rate (listen-only, nothing is sent):", end=" ", flush=True)
+    told = False
+    try:
+        while True:
+            try:
+                found = detect_bitrate(interface=args.interface, channel=args.channel,
+                                       on_try=lambda r: print(short_rate(r), end=" ", flush=True), **extra)
+            except CanError as e:
+                if not told:
+                    print(f"\n  {e}; waiting for it", end=" ", flush=True)
+                    told = True
+                time.sleep(1.0)
+                continue
+            if found.bitrate is not None:
+                print(f"\nFound {found.describe()}")
+                return found.bitrate
+            if not told:
+                print("\n  nothing heard yet. Is a node transmitting? Still listening (Ctrl+C to stop):",
+                      end=" ", flush=True)
+                told = True
+    except KeyboardInterrupt:
+        print("\nNo bit rate found.")
+        sys.exit(1)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bitrate", default="500k", help="any rate, e.g. 500k, 1M, 208333 (default 500k)")
+    ap.add_argument("--bitrate", default="500k", help="any rate, e.g. 500k, 1M, 208333, or auto to detect "
+                    "it by listening (default 500k)")
     ap.add_argument("--sample-point", type=float, help="e.g. 0.875 (default per CiA)")
     ap.add_argument("--timing", help="explicit timing: brp=N,tseg1=N,tseg2=N[,sjw=N] (8 MHz clock)")
     ap.add_argument("--btr", help="explicit BTR0BTR1 value, e.g. 0x011F")
@@ -49,7 +79,10 @@ def main():
     ap.add_argument("--quiet", action="store_true", help="don't print frames (use with --log)")
     ap.add_argument("--no-reconnect", action="store_true", help="exit instead of reconnecting on USB loss")
     ap.add_argument("--rates", metavar="LO:HI", help="list exactly achievable bit rates and exit")
-    ap.add_argument("--list", action="store_true", help="list connected PEAK adapters and exit")
+    ap.add_argument("--list", action="store_true", help="list connected adapters and exit")
+    ap.add_argument("--interface", default="auto", help="python-can interface: auto (default: peakusb on "
+                    "macOS, socketcan on Linux, pcan on Windows), or any other python-can knows")
+    ap.add_argument("--channel", help="e.g. can0 (socketcan) or PCAN_USBBUS2 (pcan); default: found automatically")
     args = ap.parse_args()
 
     if args.rates:
@@ -60,12 +93,9 @@ def main():
         return
 
     if args.list:
-        devs = list_devices()
-        for d in devs:
-            print(f"bus {d['bus']} addr {d['address']}: product 0x{d['product_id']:04x} hw rev {d['hw_rev']}"
-                  f"{'' if d['supported'] else '  (not a classic PCAN-USB: unsupported)'}")
-        if not devs:
-            print("no PEAK adapters found")
+        print(f"Default interface here: {Link.resolve_interface('auto')}")
+        lines = list_adapters()
+        print("\n".join(lines) if lines else "no PEAK adapters found")
         return
 
     if args.btr:
@@ -75,7 +105,7 @@ def main():
         timing = parse_timing(args.timing)
         target = timing.bitrate
     else:
-        target = parse_bitrate(args.bitrate)
+        target = detect(args) if is_auto(args.bitrate) else parse_bitrate(args.bitrate)
         timing = calc(target, args.sample_point)
         if args.sample_point is None and abs(timing.error(target)) > 1e-9:
             # rate can't be hit exactly: favour the sample point that leaves the most resync margin
@@ -95,8 +125,9 @@ def main():
                   "    crystal oscillators on every node. Best fix: set the other node to an exact rate above.")
 
     try:
-        bus = PCANUSB(timing=timing, listen_only=args.listen_only, device_id=args.device_id,
-                      auto_reconnect=not args.no_reconnect)
+        extra = {"device_id": args.device_id} if args.device_id is not None else {}
+        bus = Link(timing=timing, listen_only=args.listen_only, interface=args.interface,
+                   channel=args.channel, auto_reconnect=not args.no_reconnect, **extra)
     except CanError as e:
         print("Open failed:", e)
         sys.exit(1)
@@ -118,7 +149,7 @@ def main():
     signal.signal(signal.SIGTERM, stop)
 
     mode = "listen-only" if args.listen_only else "active"
-    print(f"PCAN-USB serial {bus.serial:08X} hw rev {bus.hw_rev}, {mode}. Ctrl+C to stop.")
+    print(f"{bus.adapter}, {mode}. Ctrl+C to stop.")
 
     for text in args.send:
         can_id, data, ext, rtr = parse_frame(text)

@@ -1,12 +1,14 @@
 """Local web UI for the PCAN-USB: live monitor, bus status and transmit.
 
-    python3 -m canui                     # real adapter, 500 kbit/s, http://127.0.0.1:8710
-    python3 -m canui --bitrate 250k
-    python3 -m canui --demo              # simulated bus, no hardware
+    canui                     # real adapter, 500 kbit/s, http://127.0.0.1:8710
+    canui --bitrate 250k
+    canui --bitrate auto      # find the rate by listening (a node must be transmitting)
+    canui --demo              # simulated bus, no hardware
 
-DBC files (*.dbc) in the CAN folder are loaded automatically; add more with --dbc. Drop a new
-version into the folder, edit one in place, or upload one from the page (DBC button) and the
-monitor switches to it without a restart. The choice of active files is kept in CAN/.canui.json.
+It works on a folder: the one you run it in, or --dir. DBC files (*.dbc) there are loaded
+automatically; add more with --dbc. Drop a new version into the folder, edit one in place, or
+upload one from the page (DBC button) and the monitor switches to it without a restart. The choice
+of active files is kept in .canui.json and recordings go to logs/, both in that folder.
 """
 from __future__ import annotations
 
@@ -15,7 +17,6 @@ import csv
 import json
 import mimetypes
 import queue
-import sys
 import threading
 import time
 import webbrowser
@@ -27,14 +28,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent
-CAN_DIR = ROOT.parent
 STATIC = ROOT / "static"
-sys.path.insert(0, str(CAN_DIR))
 
-from peakusb import PCANUSB, CanError, Event, Message, calc, exact_rates, parse_bitrate  # noqa: E402
-from peakusb.bittiming import BitTiming, parse_timing  # noqa: E402
+from peakusb import CanError, Event, Link, Message, calc, exact_rates, parse_bitrate
+from peakusb.bittiming import BitTiming, parse_timing
+from peakusb.detect import detect_bitrate, is_auto, short_rate
 
-from .dbc import Dbc, DbcLibrary  # noqa: E402
+from .dbc import Dbc, DbcLibrary
 
 BATCH_S = 0.05          # push frames to browsers every 50 ms
 STATUS_S = 1.0
@@ -53,11 +53,17 @@ class Hub:
     def __init__(self, args):
         self.args = args
         self.demo = args.demo
+        self.folder = Path(args.dir).expanduser().resolve()   # DBC files, saved choices, logs/
         self.library = self._load_dbc()
+        auto = is_auto(args.bitrate) and not args.timing
         self.timing: BitTiming = (parse_timing(args.timing) if args.timing
-                                  else calc(parse_bitrate(args.bitrate), args.sample_point))
-        self.requested_bitrate = self.timing.bitrate if args.timing else parse_bitrate(args.bitrate)
+                                  else calc(500_000 if auto else parse_bitrate(args.bitrate), args.sample_point))
+        self.requested_bitrate = self.timing.bitrate if args.timing or auto else parse_bitrate(args.bitrate)
         self.listen_only = args.listen_only
+        self.detecting: dict | None = None                  # while the bit rate is being detected
+        self.detected = False                               # the current rate came from detection
+        self._detect_cancel = threading.Event()
+        self.interface = "demo" if self.demo else Link.resolve_interface(args.interface)
         self.bus = None
         self.bus_error: str | None = None
         self.bus_lock = threading.Lock()
@@ -90,7 +96,10 @@ class Hub:
         self.rec_lock = threading.Lock()
 
         self.stop = threading.Event()
-        threading.Thread(target=self._open_loop, daemon=True).start()
+        if auto:
+            self.start_detect(self.listen_only)
+        else:
+            threading.Thread(target=self._open_loop, daemon=True).start()
         threading.Thread(target=self._rx_loop, daemon=True).start()
         threading.Thread(target=self._push_loop, daemon=True).start()
         threading.Thread(target=self._job_loop, daemon=True).start()
@@ -101,8 +110,8 @@ class Hub:
         extra = list(self.args.dbc or [])
         if self.demo:  # demo: start on the demo DBC, don't touch the saved choice
             from .demo import DBC_PATH
-            return DbcLibrary(CAN_DIR, extra + [DBC_PATH], state=None, default_active=[DBC_PATH])
-        return DbcLibrary(CAN_DIR, extra, state=CAN_DIR / ".canui.json")
+            return DbcLibrary(self.folder, extra + [DBC_PATH], state=None, default_active=[DBC_PATH])
+        return DbcLibrary(self.folder, extra, state=self.folder / ".canui.json")
 
     @property
     def dbc(self) -> Dbc:
@@ -134,11 +143,14 @@ class Hub:
         self._broadcast({"type": "dbc", "dbc": self.library.describe(), "latest": latest, "trace": trace})
 
     # ---- bus lifecycle ---------------------------------------------------------------
-    def _make_bus(self):
+    def _bus_options(self) -> dict:
         if self.demo:
             from .demo import DemoBus
-            return DemoBus(timing=self.timing, listen_only=self.listen_only)
-        return PCANUSB(timing=self.timing, listen_only=self.listen_only, wait_for_device=True)
+            return {"factory": lambda t, lo: DemoBus(timing=t, listen_only=lo)}
+        return {"interface": self.args.interface, "channel": self.args.channel}
+
+    def _make_bus(self) -> Link:
+        return Link(timing=self.timing, listen_only=self.listen_only, **self._bus_options())
 
     def _open_loop(self):
         """Open the adapter in the background so the UI comes up even before it is plugged in."""
@@ -152,21 +164,76 @@ class Hub:
                         return
                     self.bus, self.bus_error = bus, None
                 self._ts_offset = None
-                self._event("reconnected", f"{'Simulated bus' if self.demo else 'PCAN-USB'} on the bus "
-                                           f"at {self.timing.bitrate:,.0f} bit/s")
+                self._event("reconnected", f"{bus.adapter} on the bus at {self.timing.bitrate:,.0f} bit/s")
+                self._push_status()
             except CanError as e:
                 self.bus_error = str(e)
                 time.sleep(1.0)
 
-    def reconfigure(self, timing: BitTiming, requested: float, listen_only: bool):
+    def _take_bus(self) -> int:
+        """Close the bus and cancel any detection; callers then start what replaces them."""
         with self.bus_lock:
             old, self.bus = self.bus, None
             self.generation += 1
-            self.timing, self.requested_bitrate, self.listen_only = timing, requested, listen_only
+            self._detect_cancel.set()
+            self._detect_cancel = threading.Event()
+            self.detecting = None
+            gen = self.generation
         if old is not None:
             old.close()
         self.clear()
+        self._win_frames = self._win_bits = 0        # rates shown are for the new connection only
+        self.fps = self.load = 0.0
+        return gen
+
+    def reconfigure(self, timing: BitTiming, requested: float, listen_only: bool, detected: bool = False):
+        self._take_bus()
+        self.timing, self.requested_bitrate, self.listen_only = timing, requested, listen_only
+        self.detected = detected
         threading.Thread(target=self._open_loop, daemon=True).start()
+
+    def start_detect(self, listen_only: bool):
+        """Find the bit rate by listening at each common rate, then connect at it. Retries until a
+        node transmits, the adapter shows up, or the user picks a rate."""
+        gen = self._take_bus()
+        cancel = self._detect_cancel
+        self.listen_only, self.detected = listen_only, False
+        self.detecting = {"trying": None, "round": 0, "note": None}
+        self._push_status()
+        threading.Thread(target=self._detect_loop, args=(gen, cancel), daemon=True).start()
+
+    def _detect_loop(self, gen: int, cancel: threading.Event):
+        self._event("detecting", "Listening at each common bit rate. The adapter sends nothing while it does.")
+        told = False
+        while not cancel.is_set() and not self.stop.is_set():
+            info = self.detecting
+            if info is None:
+                return
+            info["round"] += 1
+            try:
+                found = detect_bitrate(on_try=lambda r: (info.update(trying=r), self._push_status()),
+                                       stop=cancel, **self._bus_options())
+            except CanError as e:
+                self.bus_error, info["trying"] = str(e), None
+                info["note"] = "Waiting for the adapter"
+                cancel.wait(1.0)
+                continue
+            self.bus_error = None
+            if cancel.is_set() or gen != self.generation:
+                return
+            if found.bitrate is not None:
+                self._event("detected", f"The bus runs at {found.describe()}")
+                with self.bus_lock:
+                    if gen != self.generation:
+                        return
+                self.reconfigure(calc(found.bitrate), found.bitrate, self.listen_only, detected=True)
+                return
+            info["trying"], info["note"] = None, "No frames at any common rate yet. Is a node transmitting?"
+            if not told:
+                told = True
+                self._event("detect-failed", "Nothing heard at " + ", ".join(short_rate(r) for r in found.frames)
+                            + ". Still listening; is a node transmitting, and is the wiring right?")
+            cancel.wait(1.0)
 
     # ---- receive + stats -------------------------------------------------------------
     def _ts_for_tx(self) -> float:
@@ -213,6 +280,8 @@ class Hub:
                 item = bus.recv(timeout=0.1)
             except Exception:
                 item = None
+            if bus is not self.bus:          # replaced while we waited (rate change): drop its leftovers
+                continue
             if isinstance(item, Message):
                 self._ts_offset = item.host_time - item.timestamp
                 self._ingest(self.frame_row(item, "rx"))
@@ -241,6 +310,10 @@ class Hub:
                     self._broadcast({"type": "jobs", "jobs": self.job_list()})  # live sent counts
 
     # ---- clients ---------------------------------------------------------------------
+    def _push_status(self):
+        """Send the status now rather than at the next tick, after a connection change."""
+        self._broadcast({"type": "status", "status": self.status()})
+
     def _broadcast(self, msg: dict):
         data = json.dumps(msg, separators=(",", ":"))
         with self.clients_lock:
@@ -277,12 +350,14 @@ class Hub:
         return {
             "source": "demo" if self.demo else "pcan-usb",
             "connected": bool(bus is not None and getattr(bus, "connected", True)),
-            "waiting": bus is None,
+            "waiting": bus is None and self.detecting is None,
+            "detecting": dict(self.detecting) if self.detecting else None,
+            "detected": self.detected,
             "error": self.bus_error,
             "state": getattr(bus, "state", None) if bus else None,
             "rx_err": getattr(bus, "rx_errors", 0) if bus else 0,
             "tx_err": getattr(bus, "tx_errors", 0) if bus else 0,
-            "serial": f"{bus.serial:08X}" if bus is not None and bus.serial is not None else None,
+            "adapter": bus.adapter if bus is not None else None,
             "reconnects": getattr(bus, "reconnects", 0) if bus else 0,
             "dropped": getattr(bus, "dropped", 0) if bus else 0,
             "fps": round(self.fps, 1), "load": round(self.load, 4),
@@ -369,7 +444,7 @@ class Hub:
     def record(self, on: bool) -> dict:
         with self.rec_lock:
             if on and self.rec_file is None:
-                logs = CAN_DIR / "logs"
+                logs = self.folder / "logs"
                 logs.mkdir(exist_ok=True)
                 self.rec_path = logs / f"can-{datetime.now():%Y%m%d-%H%M%S}.csv"
                 self.rec_file = open(self.rec_path, "w", newline="")
@@ -383,7 +458,7 @@ class Hub:
                 self.rec_path = None
         st = self.status()
         self._broadcast({"type": "status", "status": st})
-        return {"path": str(CAN_DIR / "logs" / st["recording"]) if st["recording"] else None}
+        return {"path": str(self.folder / "logs" / st["recording"]) if st["recording"] else None}
 
     def _record(self, row: dict):
         if self.rec_writer is None:
@@ -407,17 +482,22 @@ class Hub:
 
     def close(self):
         self.stop.set()
+        self._detect_cancel.set()
         self.record(False)
         if self.bus is not None:
             self.bus.close()
 
 
+EXACT = 1e-4      # within 0.01 %: "83.333k" asks for 83,333 and gets 83,333.3, which is exact enough
+
+
 def timing_info(t: BitTiming, requested: float) -> dict:
     err = t.error(requested)
+    exact = abs(err) < EXACT
     return {"brp": t.brp, "tseg1": t.tseg1, "tseg2": t.tseg2, "sjw": t.sjw, "tq": t.nbt,
             "bitrate": t.bitrate, "sample_point": t.sample_point, "btr": f"0x{t.btr0:02X}{t.btr1:02X}",
-            "error": err, "tolerance": t.tolerance, "exact": abs(err) < 1e-9,
-            "nearby": [] if abs(err) < 1e-9 else exact_rates(requested * 0.9, requested * 1.1)}
+            "error": err, "tolerance": t.tolerance, "exact": exact,
+            "nearby": [] if exact else exact_rates(requested * 0.9, requested * 1.1)}
 
 
 def resolve_timing(req: dict) -> tuple[BitTiming, float]:
@@ -533,6 +613,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/record":
                 return self._json(hub.record(bool(req.get("on"))))
             if path == "/api/config":
+                if not req.get("timing") and is_auto(str(req.get("bitrate", ""))):
+                    hub.start_detect(bool(req.get("listen_only")))
+                    return self._json({"detecting": True})
                 t, target = resolve_timing(req)
                 hub.reconfigure(t, target, bool(req.get("listen_only")))
                 return self._json({"timing": timing_info(t, target)})
@@ -584,10 +667,16 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bitrate", default="500k")
+    ap.add_argument("--bitrate", default="500k", help="any rate (500k, 1M, 83.333k, ...), or auto to "
+                    "detect it by listening (default 500k)")
     ap.add_argument("--sample-point", type=float)
     ap.add_argument("--timing", help="brp=N,tseg1=N,tseg2=N[,sjw=N]")
     ap.add_argument("--listen-only", action="store_true")
+    ap.add_argument("--interface", default="auto", help="python-can interface: auto (default: peakusb on "
+                    "macOS, socketcan on Linux, pcan on Windows), or any other python-can knows")
+    ap.add_argument("--channel", help="e.g. can0 (socketcan) or PCAN_USBBUS2 (pcan); default: found automatically")
+    ap.add_argument("--dir", default=".", help="folder with your .dbc files; logs/ goes here too "
+                    "(default: the current folder)")
     ap.add_argument("--dbc", action="append", type=Path, help="extra DBC file(s)")
     ap.add_argument("--demo", action="store_true", help="simulated bus, no hardware needed")
     ap.add_argument("--port", type=int, default=8710)
@@ -602,9 +691,15 @@ def main(argv=None):
     server.daemon_threads = True
     server.allow_remote = args.host not in ("127.0.0.1", "localhost", "::1")
     url = f"http://127.0.0.1:{args.port}/"
-    print(f"CAN monitor on {url}  ({'simulated bus' if args.demo else 'PCAN-USB'}; Ctrl+C to stop)")
+    print(f"CAN monitor on {url}  ({'simulated bus' if args.demo else 'PCAN-USB via ' + hub.interface}; "
+          "Ctrl+C to stop)")
+    if is_auto(args.bitrate) and not args.timing:
+        print("Detecting the bit rate: listening at each common rate (nothing is sent)")
     if hub.dbc.paths:
-        print("DBC:", ", ".join(p.name for p in hub.dbc.paths), f"(watching {CAN_DIR} for new versions)")
+        print("DBC:", ", ".join(p.name for p in hub.dbc.paths), f"(watching {hub.folder} for new versions)")
+    else:
+        print(f"No .dbc files in {hub.folder}: frames show as raw bytes. Put a DBC there, drag one onto "
+              "the page, or run canui from the folder that has yours (or pass --dir).")
     if hub.library.problem:
         print("DBC problem:", hub.library.problem)
     if not args.no_browser:

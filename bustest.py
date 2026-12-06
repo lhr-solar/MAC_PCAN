@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Automated CAN bus test against a board running pcan_link_test.c (FDCAN3, 500 kbit/s).
 
-    python3 bustest.py              # full run, about 15 s
-    python3 bustest.py --quick      # skip the flood and burst load tests
-    python3 bustest.py --no-led     # don't blink the LED at the end
+    bustest              # full run, about 15 s
+    bustest --quick      # skip the flood and burst load tests
+    bustest --no-led     # don't blink the LED at the end
 
 Close the CAN monitor first: only one program can open the PCAN-USB at a time.
 Exit status is 0 when nothing failed, 1 otherwise.
@@ -18,16 +18,16 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from peakusb import PCANUSB, CanError, Event, Message  # noqa: E402
+from peakusb import CanError, Event, Link, Message
 
 HEARTBEAT, STATUS, LED_STATE = 0x100, 0x101, 0x102
 ECHO_REQ, ECHO_REP, LED, BURST_REQ, BURST = 0x200, 0x201, 0x202, 0x203, 0x204
 EXT_ECHO_REQ, EXT_ECHO_REP = 0x18FF0200, 0x18FF0201
 
 TTY = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+if TTY and os.name == "nt":
+    os.system("")   # turns on ANSI colours in the Windows console
 MARK = {"PASS": "\033[32mPASS\033[0m", "FAIL": "\033[31mFAIL\033[0m", "WARN": "\033[33mWARN\033[0m",
         "INFO": "\033[2mINFO\033[0m"} if TTY else {k: k for k in ("PASS", "FAIL", "WARN", "INFO")}
 
@@ -35,7 +35,7 @@ MARK = {"PASS": "\033[32mPASS\033[0m", "FAIL": "\033[31mFAIL\033[0m", "WARN": "\
 @dataclass
 class Rx:
     """Collects everything the adapter receives on a background thread."""
-    bus: PCANUSB
+    bus: Link
     frames: list[Message] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
     cond: threading.Condition = field(default_factory=threading.Condition)
@@ -154,7 +154,7 @@ def check_status(rx: Rx, r: Report) -> dict | None:
     return st
 
 
-def check_echo(rx: Rx, bus: PCANUSB, r: Report) -> int:
+def check_echo(rx: Rx, bus: Link, r: Report) -> int:
     """Returns the number of frames sent."""
     r.section("3. PC to board and back: echo 0x200 -> 0x201, 0x18FF0200 -> 0x18FF0201")
     sent = 0
@@ -181,7 +181,7 @@ def check_echo(rx: Rx, bus: PCANUSB, r: Report) -> int:
     return sent
 
 
-def check_flood(rx: Rx, bus: PCANUSB, r: Report, n=500, window=8) -> int:
+def check_flood(rx: Rx, bus: Link, r: Report, n=500, window=8) -> int:
     r.section(f"4. Sustained traffic: {n} echoes, {window} in flight")
     start = idx = rx.mark()
     t0 = time.monotonic()
@@ -212,7 +212,7 @@ def check_flood(rx: Rx, bus: PCANUSB, r: Report, n=500, window=8) -> int:
     return sent
 
 
-def check_burst(rx: Rx, bus: PCANUSB, r: Report, n=2000) -> tuple[int, bool]:
+def check_burst(rx: Rx, bus: Link, r: Report, n=2000) -> tuple[int, bool]:
     r.section(f"5. Full bus load: board sends {n} frames back to back")
     start = rx.mark()
     ev0 = len(rx.events)
@@ -274,7 +274,7 @@ def check_counts(rx: Rx, before: dict | None, sent: int, echoes_expected: int, r
     r("PASS" if not (after["tec"] or after["rec"]) else "WARN", "board error counters after", f"TEC {after['tec']}, REC {after['rec']}")
 
 
-def check_adapter(rx: Rx, bus: PCANUSB, r: Report):
+def check_adapter(rx: Rx, bus: Link, r: Report):
     r.section("9. PCAN-USB side")
     states = [e for e in rx.events if e.kind == "state"]
     other = [e for e in rx.events if e.kind in ("overrun", "disconnected", "restarted", "warning")]
@@ -287,7 +287,7 @@ def check_adapter(rx: Rx, bus: PCANUSB, r: Report):
 LED_NAMES = ("PB11 (D16, bottom)", "PB13 (D13, middle)", "PB15 (D15, top)")
 
 
-def check_led(rx: Rx, bus: PCANUSB, r: Report) -> int:
+def check_led(rx: Rx, bus: Link, r: Report) -> int:
     r.section("6. Status LEDs: pin read-back, then watch the board")
     steps = (((1, 2, 2), "PB11 only"), ((2, 1, 2), "PB13 only"), ((2, 2, 1), "PB15 only"),
              ((1, 1, 1), "all three on"), ((2, 2, 2), "all off"))
@@ -331,18 +331,20 @@ def main(argv=None) -> int:
     ap.add_argument("--bitrate", default="500k", help="must match the firmware (default 500k)")
     ap.add_argument("--quick", action="store_true", help="skip the flood and burst load tests")
     ap.add_argument("--no-led", action="store_true", help="leave the LED alone")
+    ap.add_argument("--interface", default="auto", help="python-can interface (default: right one for this OS)")
+    ap.add_argument("--channel", help="e.g. can0 or PCAN_USBBUS1; default: found automatically")
     args = ap.parse_args(argv)
 
     try:
-        bus = PCANUSB(args.bitrate, auto_reconnect=False)
+        bus = Link(args.bitrate, interface=args.interface, channel=args.channel, auto_reconnect=False)
     except CanError as e:
-        print(f"Could not open the PCAN-USB: {e}\nIs the CAN monitor (python3 -m canui) still running? Close it first.")
+        print(f"Could not open the PCAN-USB: {e}\nIs the CAN monitor (canui) still running? Close it first.")
         return 1
     r = Report()
     rx = Rx(bus).start()
     lossy = [False]
     try:
-        print(f"PCAN-USB at {bus.timing.bitrate:,.0f} bit/s, normal mode (it ACKs the board's frames)")
+        print(f"{bus.adapter} at {bus.timing.bitrate:,.0f} bit/s, normal mode (it ACKs the board's frames)")
         beats = check_heartbeat(rx, r)
         if not beats:
             print("\nStopping: no heartbeat, so the rest cannot run. Check that the board's switch is in "

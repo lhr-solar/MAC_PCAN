@@ -13,12 +13,17 @@ from __future__ import annotations
 
 import errno
 import queue
+import sys
 import threading
 import time
 from typing import Callable, Iterator
 
-import usb.core
-import usb.util
+try:
+    import usb.core
+    import usb.util
+except ImportError as e:  # most often: a script run with a Python other than the one in .venv
+    raise ImportError("pyusb is not installed for this Python. Run `python3 start.py` (Windows: "
+                      "`py start.py`) in the MAC_PCAN folder; it sets everything up.") from e
 
 from . import protocol as P
 from .bittiming import BitTiming, calc, parse_bitrate
@@ -31,6 +36,7 @@ LIBUSB_ERROR_NOT_FOUND = -5
 LIBUSB_ERROR_BUSY = -6
 LIBUSB_ERROR_OVERFLOW = -8
 LIBUSB_ERROR_PIPE = -9
+LIBUSB_ERROR_NOT_SUPPORTED = -12   # Windows: another driver (PEAK's) owns the device
 
 USB_TIMEOUT_MS = 1000
 READ_POLL_MS = 100
@@ -60,7 +66,7 @@ def _backend():
     except ImportError:
         be = None
     if be is None:
-        raise CanError("libusb not found: run `pip3 install libusb-package` (or `brew install libusb`)")
+        raise CanError("libusb not found: run `python3 start.py --reinstall` (or `brew install libusb`)")
     return be
 
 
@@ -233,11 +239,25 @@ class PCANUSB:
                 last_err = e
                 self._dispose(dev)
         if isinstance(last_err, usb.core.USBError) and last_err.backend_error_code in (
-                LIBUSB_ERROR_ACCESS, LIBUSB_ERROR_BUSY):
+                LIBUSB_ERROR_ACCESS, LIBUSB_ERROR_BUSY, LIBUSB_ERROR_NOT_SUPPORTED):
+            if sys.platform == "win32":
+                raise CanError("PCAN-USB is not usable through libusb: PEAK's Windows driver owns it. "
+                               "Use interface 'pcan' (the default when PEAK's driver is installed), or "
+                               "switch the adapter to WinUSB with Zadig")
+            if sys.platform.startswith("linux"):
+                raise CanError("no permission for the PCAN-USB, or another program has it. On Linux the "
+                               "usual way is SocketCAN (interface 'socketcan'); for libusb, add a udev rule")
             raise CanError("PCAN-USB is in use by another program (old PCBUSB script still running?)")
+        if isinstance(last_err, usb.core.USBError):
+            raise CanError(f"could not open the PCAN-USB: {last_err}") from last_err
         raise last_err if last_err else DeviceNotFound("no matching PCAN-USB")
 
     def _open(self, dev: usb.core.Device) -> None:
+        try:
+            if dev.is_kernel_driver_active(0):   # Linux: peak_usb owns it (SocketCAN is the usual way)
+                dev.detach_kernel_driver(0)
+        except (NotImplementedError, usb.core.USBError):
+            pass                                 # macOS / Windows: nothing to detach
         try:
             dev.get_active_configuration()
         except usb.core.USBError:

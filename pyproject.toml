@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mac-pcan"
+version = "0.1.0"
+description = "PCAN-USB tools and python-can interface for macOS, Linux and Windows"
+readme = "README.md"
+license = "GPL-2.0-only"
+requires-python = ">=3.9"
+dependencies = [
+    "pyusb>=1.2",
+    "libusb-package",   # bundles libusb, so Homebrew's isn't needed
+    "cantools",         # DBC decoding in the monitor
+    "python-can>=4.3",  # the common CAN API (SocketCAN on Linux, PEAK's driver on Windows)
+]
+
+[project.entry-points."can.interface"]
+peakusb = "peakusb.canbus:PeakUsbBus"   # can.Bus(interface="peakusb")
+
+[project.scripts]
+canui = "canui.server:main"
+canrecv = "canrecv:main"
+bustest = "bustest:main"
+
+[tool.setuptools]
+packages = ["peakusb", "canui", "canui.demo", "canui.static", "canui.static.fonts"]
+py-modules = ["canrecv", "bustest"]
+
+[tool.setuptools.package-data]
+"canui.demo" = ["*.dbc"]
+"canui.static" = ["*.html", "*.css", "*.js"]
+"canui.static.fonts" = ["*.woff2"]

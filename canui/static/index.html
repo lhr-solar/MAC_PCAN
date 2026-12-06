@@ -22,7 +22,7 @@
   </div>
   <dl class="readouts">
     <div class="readout"><dt>Bus</dt><dd><span class="chip" id="bus-state" data-tone="idle">Unknown</span></dd></div>
-    <div class="readout"><dt>Bit rate</dt><dd class="measured" id="bitrate">None</dd></div>
+    <div class="readout"><dt id="bitrate-label">Bit rate</dt><dd class="measured" id="bitrate">None</dd></div>
     <div class="readout"><dt>Frames per second</dt><dd class="measured" id="fps">None</dd></div>
     <div class="readout"><dt>Bus load</dt><dd class="measured" id="load" title="Lower bound: frame bits without bit stuffing">None</dd></div>
     <div class="readout"><dt>Error counters</dt><dd class="measured" id="errs" title="Receive and transmit error counters">None</dd></div>
@@ -172,10 +172,22 @@
     <p class="dialog__lead">Applying reconnects the adapter. The PCAN-USB runs an 8 MHz CAN clock, so not every rate is exact.</p>
     <div class="field-row">
       <div class="fld">
-        <label for="set-bitrate">Bit rate</label>
-        <input class="field measured-input" id="set-bitrate" name="bitrate" type="text" autocomplete="off" spellcheck="false" placeholder="500k">
+        <label for="set-rate">Bit rate</label>
+        <select class="field" id="set-rate" name="rate">
+          <option value="auto">Detect automatically</option>
+          <option value="1M">1 Mbit/s</option>
+          <option value="800k">800 kbit/s</option>
+          <option value="500k">500 kbit/s</option>
+          <option value="250k">250 kbit/s</option>
+          <option value="125k">125 kbit/s</option>
+          <option value="100k">100 kbit/s</option>
+          <option value="50k">50 kbit/s</option>
+          <option value="20k">20 kbit/s</option>
+          <option value="10k">10 kbit/s</option>
+          <option value="custom">Custom…</option>
+        </select>
       </div>
-      <div class="fld">
+      <div class="fld" id="set-sp-fld">
         <label for="set-sp">Sample point</label>
         <select class="field" id="set-sp" name="sample_point">
           <option value="auto">Automatic</option>
@@ -185,7 +197,11 @@
         </select>
       </div>
     </div>
-    <div class="fld">
+    <div class="fld" id="set-custom" hidden>
+      <label for="set-bitrate">Custom bit rate</label>
+      <input class="field measured-input" id="set-bitrate" name="bitrate" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. 83.333k, 33333, 0.5M">
+    </div>
+    <div class="fld" id="set-timing-fld">
       <label for="set-timing">Exact timing (optional, overrides the above)</label>
       <input class="field measured-input" id="set-timing" name="timing" type="text" autocomplete="off" spellcheck="false" placeholder="brp=2,tseg1=13,tseg2=5,sjw=4">
     </div>
