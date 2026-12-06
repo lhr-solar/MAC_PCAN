@@ -1,12 +1,13 @@
 """Local web UI for the PCAN-USB: live monitor, bus status and transmit.
 
-    python3 -m canui                     # real adapter, 500 kbit/s, http://127.0.0.1:8710
-    python3 -m canui --bitrate 250k
-    python3 -m canui --demo              # simulated bus, no hardware
+    canui                     # real adapter, 500 kbit/s, http://127.0.0.1:8710
+    canui --bitrate 250k
+    canui --demo              # simulated bus, no hardware
 
-DBC files (*.dbc) in the CAN folder are loaded automatically; add more with --dbc. Drop a new
-version into the folder, edit one in place, or upload one from the page (DBC button) and the
-monitor switches to it without a restart. The choice of active files is kept in CAN/.canui.json.
+It works on a folder: the one you run it in, or --dir. DBC files (*.dbc) there are loaded
+automatically; add more with --dbc. Drop a new version into the folder, edit one in place, or
+upload one from the page (DBC button) and the monitor switches to it without a restart. The choice
+of active files is kept in .canui.json and recordings go to logs/, both in that folder.
 """
 from __future__ import annotations
 
@@ -15,7 +16,6 @@ import csv
 import json
 import mimetypes
 import queue
-import sys
 import threading
 import time
 import webbrowser
@@ -27,14 +27,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent
-CAN_DIR = ROOT.parent
 STATIC = ROOT / "static"
-sys.path.insert(0, str(CAN_DIR))
 
-from peakusb import PCANUSB, CanError, Event, Message, calc, exact_rates, parse_bitrate  # noqa: E402
-from peakusb.bittiming import BitTiming, parse_timing  # noqa: E402
+from peakusb import CanError, Event, Link, Message, calc, exact_rates, parse_bitrate
+from peakusb.bittiming import BitTiming, parse_timing
 
-from .dbc import Dbc, DbcLibrary  # noqa: E402
+from .dbc import Dbc, DbcLibrary
 
 BATCH_S = 0.05          # push frames to browsers every 50 ms
 STATUS_S = 1.0
@@ -53,11 +51,13 @@ class Hub:
     def __init__(self, args):
         self.args = args
         self.demo = args.demo
+        self.folder = Path(args.dir).expanduser().resolve()   # DBC files, saved choices, logs/
         self.library = self._load_dbc()
         self.timing: BitTiming = (parse_timing(args.timing) if args.timing
                                   else calc(parse_bitrate(args.bitrate), args.sample_point))
         self.requested_bitrate = self.timing.bitrate if args.timing else parse_bitrate(args.bitrate)
         self.listen_only = args.listen_only
+        self.interface = "demo" if self.demo else Link.resolve_interface(args.interface)
         self.bus = None
         self.bus_error: str | None = None
         self.bus_lock = threading.Lock()
@@ -101,8 +101,8 @@ class Hub:
         extra = list(self.args.dbc or [])
         if self.demo:  # demo: start on the demo DBC, don't touch the saved choice
             from .demo import DBC_PATH
-            return DbcLibrary(CAN_DIR, extra + [DBC_PATH], state=None, default_active=[DBC_PATH])
-        return DbcLibrary(CAN_DIR, extra, state=CAN_DIR / ".canui.json")
+            return DbcLibrary(self.folder, extra + [DBC_PATH], state=None, default_active=[DBC_PATH])
+        return DbcLibrary(self.folder, extra, state=self.folder / ".canui.json")
 
     @property
     def dbc(self) -> Dbc:
@@ -134,11 +134,13 @@ class Hub:
         self._broadcast({"type": "dbc", "dbc": self.library.describe(), "latest": latest, "trace": trace})
 
     # ---- bus lifecycle ---------------------------------------------------------------
-    def _make_bus(self):
+    def _make_bus(self) -> Link:
         if self.demo:
             from .demo import DemoBus
-            return DemoBus(timing=self.timing, listen_only=self.listen_only)
-        return PCANUSB(timing=self.timing, listen_only=self.listen_only, wait_for_device=True)
+            return Link(timing=self.timing, listen_only=self.listen_only,
+                        factory=lambda t, lo: DemoBus(timing=t, listen_only=lo))
+        return Link(timing=self.timing, listen_only=self.listen_only,
+                    interface=self.args.interface, channel=self.args.channel)
 
     def _open_loop(self):
         """Open the adapter in the background so the UI comes up even before it is plugged in."""
@@ -152,8 +154,7 @@ class Hub:
                         return
                     self.bus, self.bus_error = bus, None
                 self._ts_offset = None
-                self._event("reconnected", f"{'Simulated bus' if self.demo else 'PCAN-USB'} on the bus "
-                                           f"at {self.timing.bitrate:,.0f} bit/s")
+                self._event("reconnected", f"{bus.adapter} on the bus at {self.timing.bitrate:,.0f} bit/s")
             except CanError as e:
                 self.bus_error = str(e)
                 time.sleep(1.0)
@@ -282,7 +283,7 @@ class Hub:
             "state": getattr(bus, "state", None) if bus else None,
             "rx_err": getattr(bus, "rx_errors", 0) if bus else 0,
             "tx_err": getattr(bus, "tx_errors", 0) if bus else 0,
-            "serial": f"{bus.serial:08X}" if bus is not None and bus.serial is not None else None,
+            "adapter": bus.adapter if bus is not None else None,
             "reconnects": getattr(bus, "reconnects", 0) if bus else 0,
             "dropped": getattr(bus, "dropped", 0) if bus else 0,
             "fps": round(self.fps, 1), "load": round(self.load, 4),
@@ -369,7 +370,7 @@ class Hub:
     def record(self, on: bool) -> dict:
         with self.rec_lock:
             if on and self.rec_file is None:
-                logs = CAN_DIR / "logs"
+                logs = self.folder / "logs"
                 logs.mkdir(exist_ok=True)
                 self.rec_path = logs / f"can-{datetime.now():%Y%m%d-%H%M%S}.csv"
                 self.rec_file = open(self.rec_path, "w", newline="")
@@ -383,7 +384,7 @@ class Hub:
                 self.rec_path = None
         st = self.status()
         self._broadcast({"type": "status", "status": st})
-        return {"path": str(CAN_DIR / "logs" / st["recording"]) if st["recording"] else None}
+        return {"path": str(self.folder / "logs" / st["recording"]) if st["recording"] else None}
 
     def _record(self, row: dict):
         if self.rec_writer is None:
@@ -588,6 +589,11 @@ def main(argv=None):
     ap.add_argument("--sample-point", type=float)
     ap.add_argument("--timing", help="brp=N,tseg1=N,tseg2=N[,sjw=N]")
     ap.add_argument("--listen-only", action="store_true")
+    ap.add_argument("--interface", default="auto", help="python-can interface: auto (default: peakusb on "
+                    "macOS, socketcan on Linux, pcan on Windows), or any other python-can knows")
+    ap.add_argument("--channel", help="e.g. can0 (socketcan) or PCAN_USBBUS2 (pcan); default: found automatically")
+    ap.add_argument("--dir", default=".", help="folder with your .dbc files; logs/ goes here too "
+                    "(default: the current folder)")
     ap.add_argument("--dbc", action="append", type=Path, help="extra DBC file(s)")
     ap.add_argument("--demo", action="store_true", help="simulated bus, no hardware needed")
     ap.add_argument("--port", type=int, default=8710)
@@ -602,9 +608,13 @@ def main(argv=None):
     server.daemon_threads = True
     server.allow_remote = args.host not in ("127.0.0.1", "localhost", "::1")
     url = f"http://127.0.0.1:{args.port}/"
-    print(f"CAN monitor on {url}  ({'simulated bus' if args.demo else 'PCAN-USB'}; Ctrl+C to stop)")
+    print(f"CAN monitor on {url}  ({'simulated bus' if args.demo else 'PCAN-USB via ' + hub.interface}; "
+          "Ctrl+C to stop)")
     if hub.dbc.paths:
-        print("DBC:", ", ".join(p.name for p in hub.dbc.paths), f"(watching {CAN_DIR} for new versions)")
+        print("DBC:", ", ".join(p.name for p in hub.dbc.paths), f"(watching {hub.folder} for new versions)")
+    else:
+        print(f"No .dbc files in {hub.folder}: frames show as raw bytes. Put a DBC there, drag one onto "
+              "the page, or run canui from the folder that has yours (or pass --dir).")
     if hub.library.problem:
         print("DBC problem:", hub.library.problem)
     if not args.no_browser:

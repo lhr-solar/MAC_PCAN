@@ -5,7 +5,7 @@
 #   ./flash_board.sh --stlink        # same, through an ST-Link (no switch needed)
 #   ./flash_board.sh blinky          # any test in firmware/platform/tests/Src/<name>_test.c
 #
-# Then run: python3 bustest.py
+# Then run: bustest
 set -euo pipefail
 
 TEST=pcan_link
@@ -21,10 +21,19 @@ done
 
 REPO="$(cd "$(dirname "$0")/../2027-Firmware" && pwd)"
 SRC="$REPO/firmware/platform/tests/Src/${TEST}_test.c"
-PROG="/Applications/STMicroelectronics/STM32Cube/STM32CubeProgrammer/STM32CubeProgrammer.app/Contents/Resources/bin/STM32_Programmer_CLI"
+PROG="$(command -v STM32_Programmer_CLI || echo /Applications/STMicroelectronics/STM32Cube/STM32CubeProgrammer/STM32CubeProgrammer.app/Contents/Resources/bin/STM32_Programmer_CLI)"
 [[ -f "$SRC" ]] || { echo "No test called $TEST ($SRC not found)"; exit 1; }
 
-dfu_present() { ioreg -p IOUSB -l -w0 | grep -q '"USB Product Name" = "DFU in FS Mode"'; }
+dfu_present() {   # STM32 bootloader, USB 0483:df11
+    if command -v ioreg >/dev/null; then
+        ioreg -p IOUSB -l -w0 | grep -q '"USB Product Name" = "DFU in FS Mode"'
+    else
+        for d in /sys/bus/usb/devices/*; do
+            [[ "$(cat "$d/idVendor" 2>/dev/null)" == 0483 && "$(cat "$d/idProduct" 2>/dev/null)" == df11 ]] && return 0
+        done
+        return 1
+    fi
+}
 in_shell() { (cd "$REPO" && nix develop -c bash -c "cd firmware/platform && $1" 2>&1 \
     | grep -v -E "^warning: Git tree|nix_hook|^Dev environment|^ARM cross"); }
 
@@ -60,4 +69,4 @@ echo "== Flashed and running."
 echo "   Now flip the boot switch back to NORMAL. Otherwise the next reset or power cycle"
 echo "   starts the bootloader instead of the test."
 echo
-echo "   Then: python3 bustest.py"
+echo "   Then: bustest"

@@ -17,3 +17,8 @@ DAqCAN_FINAL.dbc
 
 # Monitor recordings
 logs/
+
+# Python environment made by setup.sh
+.venv/
+*.egg-info/
+build/

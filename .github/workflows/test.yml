@@ -1,0 +1,132 @@
+# Installs and tests everything without CAN hardware, on the platforms teammates use.
+# Windows and Linux run on every push. macOS is manual (Actions > test > Run workflow) because macOS
+# minutes cost 10x on private repos, and it gets tested locally anyway.
+name: test
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run on macOS
+        type: boolean
+        default: false
+
+jobs:
+  windows:
+    name: Windows, Python ${{ matrix.python }}${{ matrix.pin && '' || ' (found by setup)' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: "3.9"        # oldest supported, passed to setup explicitly
+            pin: true
+          - python: "3.13"       # newest, found by setup on its own via the py launcher
+            pin: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install with setup.bat
+        shell: cmd
+        env:
+          PYTHON: ${{ matrix.pin && format('{0}\python.exe', env.pythonLocation) || '' }}
+        run: setup.bat -AddToPath
+
+      - name: Commands work from a new terminal (user PATH)
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+          Get-Command canui, canrecv, bustest | Format-Table Name, Source -AutoSize
+          canrecv --rates 495k:505k
+          if ($LASTEXITCODE) { exit 1 }
+          bustest --help | Select-Object -First 1
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Unit tests
+        run: |
+          .venv\Scripts\python tests\test_peakusb.py
+          if ($LASTEXITCODE) { exit 1 }
+          .venv\Scripts\python tests\test_link.py
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: No adapter, no PEAK driver (falls back to libusb)
+        env:
+          EXPECT_INTERFACE: peakusb
+        run: .venv\Scripts\python tests\smoke.py no-adapter
+
+      - name: canui demo end to end
+        run: .venv\Scripts\python tests\smoke.py canui
+
+      - name: Install PEAK's PCAN-Basic DLL (what PEAK's driver setup puts in System32)
+        run: |
+          Invoke-WebRequest https://www.peak-system.com/fileadmin/media/files/PCAN-Basic.zip -OutFile "$env:RUNNER_TEMP\pcan.zip"
+          Expand-Archive "$env:RUNNER_TEMP\pcan.zip" "$env:RUNNER_TEMP\pcan"
+          $dll = Get-ChildItem "$env:RUNNER_TEMP\pcan" -Recurse -Filter PCANBasic.dll |
+                 Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $dll) { Get-ChildItem "$env:RUNNER_TEMP\pcan" -Recurse | Select-Object FullName; exit 1 }
+          Write-Host "Using $($dll.FullName)"
+          Copy-Item $dll.FullName "$env:WINDIR\System32\"
+
+      - name: No adapter, PEAK driver present (uses pcan)
+        env:
+          EXPECT_INTERFACE: pcan
+        run: .venv\Scripts\python tests\smoke.py no-adapter
+
+      - name: Uninstall
+        shell: cmd
+        run: setup.bat -Uninstall
+
+  linux:
+    name: Linux (Ubuntu), SocketCAN on vcan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install with setup.sh
+        run: ./setup.sh
+
+      - name: Unit tests
+        run: |
+          .venv/bin/python tests/test_peakusb.py
+          .venv/bin/python tests/test_link.py
+
+      - name: No adapter (SocketCAN, no interface yet)
+        env:
+          EXPECT_INTERFACE: socketcan
+        run: .venv/bin/python tests/smoke.py no-adapter
+
+      - name: canui demo end to end
+        run: .venv/bin/python tests/smoke.py canui
+
+      - name: Virtual CAN interface, down like a freshly plugged adapter
+        run: |
+          sudo modprobe vcan || { sudo apt-get update -qq && sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" && sudo modprobe vcan; }
+          sudo ip link add dev vcan0 type vcan
+
+      - name: SocketCAN end to end (setup via sudo, frames, error frames, unplug and replug)
+        run: .venv/bin/python tests/smoke.py socketcan
+
+  macos:
+    name: macOS
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install with setup.sh
+        run: ./setup.sh
+      - name: Unit tests
+        run: |
+          .venv/bin/python tests/test_peakusb.py
+          .venv/bin/python tests/test_link.py
+      - name: No adapter
+        env:
+          EXPECT_INTERFACE: peakusb
+        run: .venv/bin/python tests/smoke.py no-adapter
+      - name: canui demo end to end
+        run: .venv/bin/python tests/smoke.py canui

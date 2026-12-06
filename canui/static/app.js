@@ -175,7 +175,7 @@ function setStatus(st) {
   else if (STATE_LABEL[st.state]) [label, tone] = STATE_LABEL[st.state];
   chip.textContent = label; chip.dataset.tone = tone;
 
-  const src = st.source === "demo" ? "Simulated bus, no hardware" : st.serial ? `PCAN-USB, serial ${st.serial}` : "PCAN-USB";
+  const src = st.source === "demo" ? "Simulated bus, no hardware" : st.adapter || "PCAN-USB";
   $("#source").textContent = src + (st.listen_only ? ", listen only" : "");
   const off = st.timing && !st.timing.exact ? ` (${(st.timing.error * 100).toFixed(2)}${NBSP}% off)` : "";
   $("#bitrate").textContent = fmtInt(st.bitrate) + NBSP + "bit/s" + off;
