@@ -691,7 +691,7 @@ def main(argv=None):
     url = f"http://127.0.0.1:{args.port}/"
     print(f"CAN monitor on {url}  ({'simulated bus' if args.demo else 'PCAN-USB via ' + hub.interface}; "
           "Ctrl+C to stop)")
-    if hub.detecting is not None:
+    if is_auto(args.bitrate) and not args.timing:
         print("Detecting the bit rate: listening at each common rate (nothing is sent)")
     if hub.dbc.paths:
         print("DBC:", ", ".join(p.name for p in hub.dbc.paths), f"(watching {hub.folder} for new versions)")

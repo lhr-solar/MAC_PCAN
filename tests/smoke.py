@@ -154,10 +154,19 @@ def check_detect() -> None:
         check(st["bitrate"] == 250_000 and not st["detected"] and st["fps"] == 0 and st["state"] == "error-passive",
               "at the wrong rate: no frames, error-passive", str(st))
 
-        _http(base + "/api/config", {"bitrate": "auto", "listen_only": True})
-        seen = _wait_status(base, lambda st: st["detecting"] is not None, 5)
-        check(seen.get("detecting") is not None and not seen.get("waiting"), "status shows detection running",
-              str(seen))
+        seen = None
+        with urllib.request.urlopen(base + "/api/stream", timeout=10) as stream:   # subscribe first: on a
+            while not stream.readline().startswith(b"data: "):                     # simulated bus detection
+                pass                                                                # can finish in ~10 ms
+            _http(base + "/api/config", {"bitrate": "auto", "listen_only": True})
+            deadline = time.monotonic() + 5
+            while seen is None and time.monotonic() < deadline:
+                line = stream.readline().decode().strip()
+                if line.startswith("data: "):
+                    m = json.loads(line[6:])
+                    if m.get("type") == "status" and m["status"]["detecting"] is not None:
+                        seen = m["status"]
+        check(seen is not None and not seen["waiting"], "status shows detection running", str(seen))
         st = _wait_status(base, lambda st: st["detected"] and st["fps"] > 0, 30)
         check(st.get("bitrate") == 500_000 and st.get("listen_only"), "detected again from the page, kept listen-only",
               str(st))
