@@ -24,62 +24,7 @@ Each OS reaches the adapter its own way. The tools pick the right one for you:
 
 ---
 
-## 1. Set up (once)
-
-**macOS and Linux:**
-
-```sh
-git clone https://github.com/lhr-solar/MAC_PCAN.git
-cd MAC_PCAN
-./setup.sh
-```
-
-**Windows** (in PowerShell or Command Prompt, with [Git](https://git-scm.com/download/win) and
-[Python](https://www.python.org/downloads/) installed):
-
-```bat
-git clone https://github.com/lhr-solar/MAC_PCAN.git
-cd MAC_PCAN
-setup.bat
-```
-
-That's all. The setup script:
-
-- uses the Python you already have (3.9 or newer),
-- installs everything into a `.venv` folder inside `MAC_PCAN`, so it never touches your other
-  Python setups (this also gets around Homebrew's and Debian's refusal of a plain `pip install`),
-- adds the `canui`, `canrecv` and `bustest` commands, and offers to put them on your PATH.
-  Say yes, then **open a new terminal**.
-
-Run it again any time: after a `git pull`, after upgrading Python, or if a command stops working.
-`./setup.sh --uninstall` (Windows: `setup.bat -Uninstall`) removes it all.
-
-### Extra steps by OS
-
-**macOS:** none. If Python isn't installed yet, macOS asks you to install the Command Line Tools the
-first time you run `python3`. Accept, then run `./setup.sh` again.
-
-**Linux:** on Debian or Ubuntu, install `python3-venv` first if setup asks for it
-(`sudo apt install python3-venv`). The adapter appears as `can0`. Its bit rate can only be set by
-an admin, so the tools set it for you and **ask for your sudo password** when it needs to change.
-To skip that, set the rate once and for all with systemd-networkd:
-
-```ini
-# /etc/systemd/network/80-can.network     then: sudo systemctl enable --now systemd-networkd
-[Match]
-Name=can*
-
-[CAN]
-BitRate=500K
-RestartSec=100ms
-```
-
-**Windows:** install PEAK's driver, "PEAK-System Driver Setup" from
-[peak-system.com](https://www.peak-system.com) (Support > Drivers). If `canrecv --list` then still
-says PCAN-Basic is missing, also install the PCAN-Basic API from the same site. Setup tells you
-if the driver isn't there.
-
-## 2. Wire it up
+## 1. Wire it up
 
 | PCAN-USB (DB9) | Your board |
 |---|---|
@@ -91,31 +36,80 @@ The bus needs a **120 Ω resistor at each end** (60 Ω between CAN_H and CAN_L w
 off). On a bench with just the adapter and one board, that means one at the board and one at the
 adapter end.
 
-Plug the PCAN-USB in and check that it's found:
+## 2. Start reading CAN
+
+You need [Git](https://git-scm.com/downloads) and Python 3.9 or newer (see
+[Before the first run](#before-the-first-run) if you don't have them). Then:
 
 ```sh
-canrecv --list
+git clone https://github.com/lhr-solar/MAC_PCAN.git
+cd MAC_PCAN
+python3 start.py --bitrate 500k          # Windows: py start.py --bitrate 500k
 ```
 
-## 3. Open the monitor
+That's the only script. The first time, it:
 
-```sh
-cd MAC_PCAN          # or any folder that has your .dbc files
-canui --bitrate 500k
-```
+1. installs everything into a `.venv` folder inside `MAC_PCAN`, so it never touches your other
+   Python setups,
+2. offers to add the `canui`, `canrecv` and `bustest` commands to your PATH (say yes, and they
+   work in any new terminal),
+3. looks for the adapter, then
+4. opens the CAN monitor in your browser at http://127.0.0.1:8710.
 
-Your browser opens http://127.0.0.1:8710. Set `--bitrate` to whatever the bus runs at. Every node on
-the bus must use the same rate, or nothing will decode.
+After that, the same command opens the monitor straight away. It reinstalls only when it needs
+to, for example after a `git pull` that changes the dependencies, or after a Python upgrade.
+
+Set `--bitrate` to whatever the bus runs at (default 500k). Every node on the bus must use the same
+rate, or nothing will decode.
+
+| Command | What it does |
+|---|---|
+| `python3 start.py --demo` | Simulated bus, to try the monitor without hardware |
+| `python3 start.py --bitrate 250k --listen-only` | Any monitor option (`canui --help` lists them) |
+| `python3 start.py canrecv --bitrate 500k` | The command-line tool instead of the monitor (also `bustest`) |
+| `python3 start.py --setup-only` | Install or update, then stop |
+| `python3 start.py --uninstall` | Remove what it installed |
+
+Once the commands are on your PATH, `canui`, `canrecv` and `bustest` work directly too.
 
 The monitor works on the folder you start it in: it loads the `.dbc` files there and saves
 recordings to `logs/` inside it. Use `--dir <folder>` to pick another folder.
-
-No hardware with you? `canui --demo` runs a simulated bus so you can try the page.
 
 To use something other than the default for your OS, add `--interface` (`peakusb`, `socketcan`,
 `pcan`, or any other [python-can interface](https://python-can.readthedocs.io/en/stable/interfaces.html))
 and, if there is more than one adapter, `--channel` (e.g. `can1` or `PCAN_USBBUS2`). The same
 options work for `canrecv` and `bustest`.
+
+### Before the first run
+
+**macOS:** nothing to install. If Python is missing, the first `python3` asks to install the
+Command Line Tools. Accept, then run `start.py` again.
+
+**Linux:** Python and Git from your package manager. On Debian or Ubuntu also
+`sudo apt install python3-venv` (the script tells you if it's missing). The adapter appears as
+`can0`. Its bit rate can only be set by an admin, so the tools set it for you and **ask for your
+sudo password** when it needs to change. To skip that, set the rate once and for all with
+systemd-networkd:
+
+```ini
+# /etc/systemd/network/80-can.network     then: sudo systemctl enable --now systemd-networkd
+[Match]
+Name=can*
+
+[CAN]
+BitRate=500K
+RestartSec=100ms
+```
+
+**Windows:**
+
+- Install Python from [python.org](https://www.python.org/downloads/). Use `py` to run it, as
+  shown above; plain `python` may only open the Microsoft Store.
+- Install PEAK's driver, "PEAK-System Driver Setup", from
+  [PEAK's driver page](https://www.peak-system.com/support/downloads/drivers/). `start.py` checks
+  for it and offers to open that page.
+- If `canrecv --list` then says PCAN-Basic is missing, also install the PCAN-Basic API from PEAK's
+  site.
 
 ### Reading the screen
 
@@ -167,11 +161,11 @@ new file defines the same IDs as an old one, the new one replaces it.
 The car's own DBC isn't kept in this repo. Copy it into `MAC_PCAN`, or start `canui` from the
 folder where it lives.
 
-`link_test.dbc` decodes the dev board test firmware (see section 5).
+`link_test.dbc` decodes the dev board test firmware (see section 4).
 
 ---
 
-## 4. Command line
+## 3. Command line
 
 ```sh
 canrecv --bitrate 500k                 # print every frame
@@ -181,11 +175,12 @@ canrecv --rates 150k:600k              # list the bit rates the adapter can hit 
 canrecv --help                         # everything else
 ```
 
-Press Ctrl-C to stop.
+Press Ctrl-C to stop. Without the commands on your PATH, put `python3 start.py` in front instead:
+`python3 start.py canrecv --bitrate 500k`.
 
 ---
 
-## 5. Testing a dev board (STM32 + 2027-Firmware)
+## 4. Testing a dev board (STM32 + 2027-Firmware)
 
 You only need this to check a board's CAN hardware. Flashing works on macOS and Linux (on Windows,
 use WSL). It needs the [2027-Firmware](https://github.com/lhr-solar/2027-Firmware) repo cloned
@@ -214,18 +209,18 @@ Other tests: `./flash_board.sh can_fd` flashes `can_fd_test.c`, which sends `CAN
 
 | Problem | Fix |
 |---|---|
-| `command not found: canui` (or "not recognized" on Windows) | Open a new terminal after setup. If it still fails, run setup again and answer yes to the PATH question, or use `MAC_PCAN/.venv/bin/canui` (Windows: `MAC_PCAN\.venv\Scripts\canui.exe`). |
-| `pyusb is not installed for this Python` | You ran a script with `python3 …` directly. Use the `canui` / `canrecv` / `bustest` commands instead, or run setup first. |
+| `command not found: canui` (or "not recognized" on Windows) | Open a new terminal. If you said no to the PATH question, run `python3 start.py --add-to-path`, or just use `python3 start.py` instead of `canui`. |
+| `pyusb is not installed for this Python` | You ran a script like `python3 canrecv.py` directly. Use `python3 start.py` (or the `canui` / `canrecv` / `bustest` commands) instead. |
 | `PCAN-USB is in use by another program` | Only one program can use the adapter at a time. Close the other monitor, `canrecv`, `bustest` or old PCBUSB script. |
 | `no PCAN-USB found` / `no SocketCAN interface found` | Plug it in (try another port or cable), then run `canrecv --list`. |
-| `libusb not found` | Run setup again. |
-| A command broke after a Python or Homebrew update | Run setup again. It notices the new Python and rebuilds. |
-| Linux: `could not configure the interface` | The bit rate needs admin rights. Run the `sudo` command it prints once, or set up systemd-networkd (see [Extra steps by OS](#extra-steps-by-os)). |
+| `libusb not found` | `python3 start.py --reinstall` |
+| A command broke after a Python or Homebrew update | Run `python3 start.py`. It notices and rebuilds. |
+| Linux: `could not configure the interface` | The bit rate needs admin rights. Run the `sudo` command it prints once, or set up systemd-networkd (see [Before the first run](#before-the-first-run)). |
 | Linux: the PCAN-USB is plugged in but there is no `can0` | Check `lsmod \| grep peak_usb`. If your kernel has no `peak_usb`, use `--interface peakusb` (needs a udev rule giving you access to USB device `0c72:000c`). |
-| Windows: `PCAN-USB is not usable through libusb` | Install PEAK's driver (see [Extra steps by OS](#extra-steps-by-os)). The tools then use it automatically. |
+| Windows: `PCAN-USB is not usable through libusb` | Install PEAK's driver (see [Before the first run](#before-the-first-run)). The tools then use it automatically. |
 | Nothing shows up | Is the board powered and running? Is the bit rate right? Are CAN_H and CAN_L swapped? Is there termination? |
 | Error counters keep climbing | Usually the wrong bit rate or missing termination. |
-| "Lost the connection to the UI server" on the page | The monitor program stopped. Run `canui` again and reload the page. |
+| "Lost the connection to the UI server" on the page | The monitor program stopped. Run `python3 start.py` again and reload the page. |
 | The board sends the same frame thousands of times a second | You're in `--listen-only` mode with no other node on the bus. Listen-only doesn't acknowledge frames, so the board keeps resending. Run without it. |
 | Warning that the bit rate is "% off" | The adapter can't hit that rate exactly (see below). |
 
@@ -240,7 +235,7 @@ about 1% usually still works on a bench. For a real network, pick an exact rate.
 
 ## Using it in your own Python code
 
-Run your script with the Python that setup made (`MAC_PCAN/.venv/bin/python myscript.py`, on
+Run your script with the Python in `.venv` that `start.py` made (`MAC_PCAN/.venv/bin/python myscript.py`, on
 Windows `MAC_PCAN\.venv\Scripts\python.exe myscript.py`), or add the package to your own project's
 environment with `pip install -e /path/to/MAC_PCAN`.
 
@@ -305,7 +300,8 @@ PEAK's own tools from seeing it).
 | `canui/` | The browser monitor |
 | `canrecv.py` | Command-line receiver and sender (`canrecv`) |
 | `bustest.py`, `flash_board.sh` | Dev board flashing and test (`bustest`) |
-| `setup.sh`, `setup.ps1`, `setup.bat`, `pyproject.toml` | Installers and package definition |
+| `start.py` | The one script to run: sets everything up, then starts the monitor |
+| `pyproject.toml` | Package definition (dependencies, commands, python-can plugin) |
 | `link_test.dbc` | Decodes the board test firmware |
 | `tests/` | Tests that run without hardware: `.venv/bin/python tests/test_peakusb.py` and `tests/test_link.py` |
 

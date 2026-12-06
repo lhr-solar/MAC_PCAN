@@ -28,11 +28,16 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Install with setup.bat
-        shell: cmd
-        env:
-          PYTHON: ${{ matrix.python != '' && format('{0}\python.exe', env.pythonLocation) || '' }}
-        run: setup.bat -AddToPath
+      - name: Install with start.py
+        run: |
+          if ("${{ matrix.python }}") { python start.py --setup-only --add-to-path } else { py start.py --setup-only --add-to-path }
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Second run is quick and quiet
+        run: |
+          $out = .venv\Scripts\python start.py --setup-only 2>&1 | Out-String
+          if ($LASTEXITCODE) { exit 1 }
+          if ($out.Trim()) { Write-Host $out; exit 1 }
 
       - name: Setup used the intended Python
         if: matrix.python != ''
@@ -65,6 +70,9 @@ jobs:
       - name: canui demo end to end
         run: .venv\Scripts\python tests\smoke.py canui
 
+      - name: start.py opens the monitor
+        run: .venv\Scripts\python tests\smoke.py start
+
       - name: Install PEAK's PCAN-Basic DLL (what PEAK's driver setup puts in System32)
         run: |
           Invoke-WebRequest https://www.peak-system.com/fileadmin/media/files/PCAN-Basic.zip -OutFile "$env:RUNNER_TEMP\pcan.zip"
@@ -81,8 +89,9 @@ jobs:
         run: .venv\Scripts\python tests\smoke.py no-adapter
 
       - name: Uninstall
-        shell: cmd
-        run: setup.bat -Uninstall
+        run: |
+          python start.py --uninstall
+          if ($LASTEXITCODE -or (Test-Path .venv)) { exit 1 }
 
   linux:
     name: Linux (Ubuntu), SocketCAN on vcan
@@ -91,8 +100,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install with setup.sh
-        run: ./setup.sh
+      - name: Install with start.py
+        run: python3 start.py --setup-only --add-to-path
+
+      - name: Second run is quick and quiet
+        run: test -z "$(python3 start.py --setup-only 2>&1)"
 
       - name: Unit tests
         run: |
@@ -106,6 +118,9 @@ jobs:
 
       - name: canui demo end to end
         run: .venv/bin/python tests/smoke.py canui
+
+      - name: start.py opens the monitor
+        run: .venv/bin/python tests/smoke.py start
 
       - name: Virtual CAN interface, down like a freshly plugged adapter
         run: |
@@ -122,8 +137,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - name: Install with setup.sh
-        run: ./setup.sh
+      - name: Install with start.py
+        run: python3 start.py --setup-only
       - name: Unit tests
         run: |
           .venv/bin/python tests/test_peakusb.py
@@ -134,3 +149,5 @@ jobs:
         run: .venv/bin/python tests/smoke.py no-adapter
       - name: canui demo end to end
         run: .venv/bin/python tests/smoke.py canui
+      - name: start.py opens the monitor
+        run: .venv/bin/python tests/smoke.py start

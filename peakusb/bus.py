@@ -21,9 +21,9 @@ from typing import Callable, Iterator
 try:
     import usb.core
     import usb.util
-except ImportError as e:  # most often: run with a python3 that setup.sh didn't install into
-    raise ImportError("pyusb is not installed for this Python. Run ./setup.sh in the MAC_PCAN folder, "
-                      "then use the canui / canrecv / bustest commands it installs.") from e
+except ImportError as e:  # most often: a script run with a Python other than the one in .venv
+    raise ImportError("pyusb is not installed for this Python. Run `python3 start.py` (Windows: "
+                      "`py start.py`) in the MAC_PCAN folder; it sets everything up.") from e
 
 from . import protocol as P
 from .bittiming import BitTiming, calc, parse_bitrate
@@ -66,7 +66,7 @@ def _backend():
     except ImportError:
         be = None
     if be is None:
-        raise CanError("libusb not found: run ./setup.sh again (or `brew install libusb`)")
+        raise CanError("libusb not found: run `python3 start.py --reinstall` (or `brew install libusb`)")
     return be
 
 

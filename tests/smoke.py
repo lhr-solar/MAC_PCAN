@@ -1,12 +1,13 @@
 """End-to-end checks that need no CAN hardware. CI runs them on Windows, Linux and macOS.
 
-Run with the Python that setup made, so the installed commands are found next to it:
+Run with the Python in .venv (made by start.py), so the installed commands are found next to it:
 
     .venv/bin/python tests/smoke.py canui        canui --demo: page, API, DBC send, recording, state events
     .venv/bin/python tests/smoke.py no-adapter   every route fails cleanly with no adapter plugged in
                                                  (EXPECT_INTERFACE=pcan|peakusb|socketcan checks the default)
     .venv/bin/python tests/smoke.py socketcan    Linux, vcan0 created and down: setup through sudo,
                                                  frames both ways, error frames, unplug and replug
+    .venv/bin/python tests/smoke.py start        start.py --demo opens a working monitor
 """
 from __future__ import annotations
 
@@ -122,6 +123,48 @@ def check_canui() -> None:
     check("Traceback" not in out, "canui logged no errors", out)
 
 
+def _stop_tree(proc: subprocess.Popen) -> str:
+    """Stop a process and anything it started (start.py runs canui as a child on Windows)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        proc.terminate()
+    try:
+        return proc.communicate(timeout=10)[0]
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return proc.communicate()[0]
+
+
+def check_start() -> None:
+    port = _free_port()
+    start = Path(__file__).resolve().parents[1] / "start.py"
+    proc = subprocess.Popen([sys.executable, str(start), "--demo", "--no-browser", "--port", str(port)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV)
+    try:
+        st = None
+        for _ in range(60):
+            try:
+                st = json.loads(_http(f"http://127.0.0.1:{port}/api/status")[1])
+                if st["fps"] > 0:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.5)
+        check(st is not None and st["connected"] and st["fps"] > 0, "start.py --demo opened a working monitor",
+              str(st))
+    finally:
+        out = _stop_tree(proc)
+    print(out.rstrip())
+    check("Starting canui" in out and "Traceback" not in out, "start.py output is clean", out)
+    time.sleep(1)
+    try:
+        _http(f"http://127.0.0.1:{port}/api/status", timeout=2)
+        check(False, "monitor stopped with start.py")
+    except OSError:
+        check(True, "monitor stopped with start.py")
+
+
 # ---- no adapter --------------------------------------------------------------------------
 
 def check_no_adapter() -> None:
@@ -215,5 +258,6 @@ def check_socketcan() -> None:
 
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
-    {"canui": check_canui, "no-adapter": check_no_adapter, "socketcan": check_socketcan}.get(
+    {"canui": check_canui, "no-adapter": check_no_adapter, "socketcan": check_socketcan,
+     "start": check_start}.get(
         what, lambda: sys.exit(__doc__))()
