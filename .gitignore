@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.DS_Store
+
+# Local monitor state and tool caches
+.canui.json
+.hallmark/
+.impeccable/
+*.csv
+
+# MacCAN / PCBUSB library this driver replaces
+PCBUSB/
+macOS_Library_for_PCANUSB_*.tar.gz
+
+# Car DBC lives with the car's firmware, not here
+DAqCAN_FINAL.dbc

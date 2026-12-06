@@ -1,0 +1,88 @@
+VERSION "pcan_link_test"
+
+
+NS_ :
+
+BS_:
+
+BU_: MCU PC
+
+
+BO_ 2 CAN_FD_Test: 8 MCU
+
+BO_ 256 LinkHeartbeat: 8 MCU
+ SG_ Counter : 0|32@1+ (1,0) [0|4294967295] "" PC
+ SG_ Uptime : 32|32@1+ (1,0) [0|4294967295] "ms" PC
+
+BO_ 257 LinkStatus: 8 MCU
+ SG_ TxErrorCount : 0|8@1+ (1,0) [0|255] "" PC
+ SG_ RxErrorCount : 8|8@1+ (1,0) [0|255] "" PC
+ SG_ ErrorPassive : 16|1@1+ (1,0) [0|1] "" PC
+ SG_ ErrorWarning : 17|1@1+ (1,0) [0|1] "" PC
+ SG_ BusOffSinceBoot : 18|1@1+ (1,0) [0|1] "" PC
+ SG_ BusOffCount : 24|8@1+ (1,0) [0|255] "" PC
+ SG_ FramesReceived : 32|16@1+ (1,0) [0|65535] "" PC
+ SG_ EchoesSent : 48|16@1+ (1,0) [0|65535] "" PC
+
+BO_ 258 LedState: 5 MCU
+ SG_ AliveOut : 0|1@1+ (1,0) [0|1] "" PC
+ SG_ RxOut : 1|1@1+ (1,0) [0|1] "" PC
+ SG_ ErrorOut : 2|1@1+ (1,0) [0|1] "" PC
+ SG_ AlivePin : 8|1@1+ (1,0) [0|1] "" PC
+ SG_ RxPin : 9|1@1+ (1,0) [0|1] "" PC
+ SG_ ErrorPin : 10|1@1+ (1,0) [0|1] "" PC
+ SG_ AliveMode : 16|8@1+ (1,0) [0|2] "" PC
+ SG_ RxMode : 24|8@1+ (1,0) [0|2] "" PC
+ SG_ ErrorMode : 32|8@1+ (1,0) [0|2] "" PC
+
+BO_ 512 EchoRequest: 8 PC
+ SG_ Word0 : 0|32@1+ (1,0) [0|4294967295] "" MCU
+ SG_ Word1 : 32|32@1+ (1,0) [0|4294967295] "" MCU
+
+BO_ 513 EchoReply: 8 MCU
+ SG_ Word0 : 0|32@1+ (1,0) [0|4294967295] "" PC
+ SG_ Word1 : 32|32@1+ (1,0) [0|4294967295] "" PC
+
+BO_ 514 LedCommand: 3 PC
+ SG_ AliveLed : 0|8@1+ (1,0) [0|2] "" MCU
+ SG_ RxLed : 8|8@1+ (1,0) [0|2] "" MCU
+ SG_ ErrorLed : 16|8@1+ (1,0) [0|2] "" MCU
+
+BO_ 515 BurstRequest: 3 PC
+ SG_ Count : 0|16@1+ (1,0) [1|10000] "" MCU
+ SG_ GapMs : 16|8@1+ (1,0) [0|255] "ms" MCU
+
+BO_ 516 BurstFrame: 8 MCU
+ SG_ Sequence : 0|32@1+ (1,0) [0|9999] "" PC
+ SG_ BurstLength : 32|32@1+ (1,0) [1|10000] "" PC
+
+BO_ 2566849024 ExtEchoRequest: 8 PC
+ SG_ Word0 : 0|32@1+ (1,0) [0|4294967295] "" MCU
+ SG_ Word1 : 32|32@1+ (1,0) [0|4294967295] "" MCU
+
+BO_ 2566849025 ExtEchoReply: 8 MCU
+ SG_ Word0 : 0|32@1+ (1,0) [0|4294967295] "" PC
+ SG_ Word1 : 32|32@1+ (1,0) [0|4294967295] "" PC
+
+
+CM_ BO_ 2 "can_fd_test.c: FDCAN3 sends 12 34 56 78 9A BC DE FF every 100 ms.";
+CM_ BO_ 256 "pcan_link_test.c: sent every 100 ms; Counter climbs by 1 per frame.";
+CM_ BO_ 257 "pcan_link_test.c: FDCAN3 health, sent every 1000 ms.";
+CM_ BO_ 512 "Any 0 to 8 bytes; the MCU sends the same bytes back as EchoReply.";
+CM_ BO_ 258 "Out = what the MCU drives, Pin = level read back at the pin. Out 1, Pin 0: pin pulled down (short). Both 1, LED dark: LED or resistor fault.";
+CM_ BO_ 514 "Status LEDs: AliveLed PB11, RxLed PB13, ErrorLed PB15. Auto = the LED's normal job.";
+CM_ BO_ 515 "The MCU answers with Count BurstFrames, back to back when GapMs is 0.";
+CM_ BO_ 2566849024 "29-bit ID 0x18FF0200; echoed as 0x18FF0201.";
+
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_ "GenMsgCycleTime" BO_ 256 100;
+BA_ "GenMsgCycleTime" BO_ 257 1000;
+BA_ "GenMsgCycleTime" BO_ 258 1000;
+
+VAL_ 258 AliveMode 0 "Auto" 1 "On" 2 "Off" ;
+VAL_ 258 RxMode 0 "Auto" 1 "On" 2 "Off" ;
+VAL_ 258 ErrorMode 0 "Auto" 1 "On" 2 "Off" ;
+VAL_ 514 AliveLed 0 "Auto" 1 "On" 2 "Off" ;
+VAL_ 514 RxLed 0 "Auto" 1 "On" 2 "Off" ;
+VAL_ 514 ErrorLed 0 "Auto" 1 "On" 2 "Off" ;

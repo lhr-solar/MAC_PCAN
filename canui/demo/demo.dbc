@@ -1,0 +1,44 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: VCU MCU BMS PC
+
+BO_ 160 MotorStatus: 8 MCU
+ SG_ MotorSpeed : 0|16@1+ (1,0) [0|20000] "rpm" PC
+ SG_ MotorTorque : 16|16@1- (0.1,0) [-300|300] "Nm" PC
+ SG_ InverterTemp : 32|8@1+ (1,-40) [-40|215] "degC" PC
+ SG_ MotorState : 40|8@1+ (1,0) [0|3] "" PC
+
+BO_ 177 BatteryPack: 8 BMS
+ SG_ PackVoltage : 0|16@1+ (0.01,0) [0|655.35] "V" PC
+ SG_ PackCurrent : 16|16@1- (0.1,0) [-3276.8|3276.7] "A" PC
+ SG_ StateOfCharge : 32|8@1+ (0.5,0) [0|100] "%" PC
+
+BO_ 496 Temperatures: 4 BMS
+ SG_ CellTempMax : 0|8@1+ (1,-40) [-40|215] "degC" PC
+ SG_ CellTempMin : 8|8@1+ (1,-40) [-40|215] "degC" PC
+ SG_ CoolantIn : 16|8@1+ (1,-40) [-40|215] "degC" PC
+ SG_ CoolantOut : 24|8@1+ (1,-40) [-40|215] "degC" PC
+
+BO_ 2566869221 VcuHeartbeat: 2 VCU
+ SG_ AliveCounter : 0|8@1+ (1,0) [0|255] "" PC
+ SG_ VcuState : 8|8@1+ (1,0) [0|3] "" PC
+
+BO_ 768 PcCommand: 4 PC
+ SG_ TorqueLimit : 0|16@1+ (0.1,0) [0|300] "Nm" VCU
+ SG_ LogMarker : 16|8@1+ (1,0) [0|255] "" VCU
+ SG_ RequestMode : 24|8@1+ (1,0) [0|3] "" VCU
+
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 60000;
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_ "GenMsgCycleTime" BO_ 160 10;
+BA_ "GenMsgCycleTime" BO_ 177 100;
+BA_ "GenMsgCycleTime" BO_ 496 500;
+BA_ "GenMsgCycleTime" BO_ 2566869221 1000;
+
+VAL_ 160 MotorState 0 "Off" 1 "Ready" 2 "Run" 3 "Fault" ;
+VAL_ 2566869221 VcuState 0 "Init" 1 "Standby" 2 "Drive" 3 "Fault" ;
+VAL_ 768 RequestMode 0 "None" 1 "Standby" 2 "Drive" 3 "Reset" ;

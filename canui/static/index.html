@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAN monitor</title>
+<meta name="description" content="Live CAN bus monitor and transmitter for the PCAN-USB.">
+<script>
+  (function () { var m = localStorage.getItem("canui-mode"); if (m === "light" || m === "dark") document.documentElement.dataset.mode = m; document.documentElement.classList.add("js"); })();
+</script>
+<link rel="preload" href="./fonts/host-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="./fonts/atkinson-hyperlegible-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./app.css">
+</head>
+<body>
+<a class="skip" href="#monitor">Skip to the monitor</a>
+
+<header class="bar">
+  <div class="bar__brand">
+    <h1 class="wordmark">CAN monitor</h1>
+    <span class="bar__source" id="source">Connecting</span>
+  </div>
+  <dl class="readouts">
+    <div class="readout"><dt>Bus</dt><dd><span class="chip" id="bus-state" data-tone="idle">Unknown</span></dd></div>
+    <div class="readout"><dt>Bit rate</dt><dd class="measured" id="bitrate">None</dd></div>
+    <div class="readout"><dt>Frames per second</dt><dd class="measured" id="fps">None</dd></div>
+    <div class="readout"><dt>Bus load</dt><dd class="measured" id="load" title="Lower bound: frame bits without bit stuffing">None</dd></div>
+    <div class="readout"><dt>Error counters</dt><dd class="measured" id="errs" title="Receive and transmit error counters">None</dd></div>
+  </dl>
+  <div class="bar__actions">
+    <button class="btn btn--quiet" type="button" id="record" aria-pressed="false">Record</button>
+    <button class="btn btn--quiet btn--dbc" type="button" id="open-dbc" aria-haspopup="dialog"><span class="btn__label" id="dbc-label">DBC</span></button>
+    <button class="btn btn--quiet" type="button" id="open-settings">Bit rate</button>
+    <button class="icon-btn" type="button" id="mode" aria-label="Switch to light mode">
+      <svg class="icon icon--sun" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>
+      <svg class="icon icon--moon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>
+    </button>
+  </div>
+</header>
+
+<p class="notice" id="notice" role="status" hidden></p>
+
+<main class="work">
+  <section class="monitor" id="monitor" aria-label="Monitor">
+    <div class="toolbar">
+      <div class="tabs" role="tablist" aria-label="View">
+        <button class="tab" role="tab" type="button" id="tab-ids" aria-controls="panel-ids" aria-selected="true">By ID <span class="tab__count measured" id="count-ids"></span></button>
+        <button class="tab" role="tab" type="button" id="tab-trace" aria-controls="panel-trace" aria-selected="false" tabindex="-1">Trace</button>
+        <button class="tab" role="tab" type="button" id="tab-events" aria-controls="panel-events" aria-selected="false" tabindex="-1">Bus events <span class="tab__count measured" id="count-events"></span></button>
+      </div>
+      <div class="toolbar__right">
+        <label class="visually-hidden" for="filter">Filter by ID or message name</label>
+        <input class="field field--search" id="filter" type="search" name="filter" placeholder="Filter: 0A0 or MotorStatus" autocomplete="off" spellcheck="false">
+        <button class="btn btn--quiet" type="button" id="pause" aria-pressed="false">Pause</button>
+        <button class="btn btn--quiet" type="button" id="clear">Clear</button>
+      </div>
+    </div>
+
+    <div class="panel" role="tabpanel" id="panel-ids" aria-labelledby="tab-ids">
+      <table class="grid ids">
+        <thead><tr>
+          <th scope="col" class="col-id">ID</th>
+          <th scope="col" class="col-name">Message</th>
+          <th scope="col" class="col-bytes">Data</th>
+          <th scope="col" class="col-num">Period</th>
+          <th scope="col" class="col-num">Count</th>
+          <th scope="col" class="col-num">Last seen</th>
+        </tr></thead>
+        <tbody id="ids-body">
+          <tr class="skeleton"><td colspan="6"><span></span></td></tr>
+          <tr class="skeleton"><td colspan="6"><span></span></td></tr>
+          <tr class="skeleton"><td colspan="6"><span></span></td></tr>
+        </tbody>
+      </table>
+      <div class="empty" id="ids-empty" hidden>
+        <p class="empty__title" id="ids-empty-title">No frames yet</p>
+        <p class="empty__body" id="ids-empty-body"></p>
+        <button class="btn btn--quiet" type="button" data-open-settings>Change bit rate</button>
+      </div>
+    </div>
+
+    <div class="panel" role="tabpanel" id="panel-trace" aria-labelledby="tab-trace" hidden>
+      <table class="grid trace">
+        <thead><tr>
+          <th scope="col" class="col-time">Time (s)</th>
+          <th scope="col" class="col-dir">Dir</th>
+          <th scope="col" class="col-id">ID</th>
+          <th scope="col" class="col-name">Message</th>
+          <th scope="col" class="col-bytes">Data</th>
+          <th scope="col">Decoded</th>
+        </tr></thead>
+        <tbody id="trace-body"></tbody>
+      </table>
+      <div class="empty" id="trace-empty" hidden>
+        <p class="empty__title">The trace is empty</p>
+        <p class="empty__body">Every frame received or sent lands here, newest on top. Pause to read a burst without it scrolling away.</p>
+      </div>
+    </div>
+
+    <div class="panel" role="tabpanel" id="panel-events" aria-labelledby="tab-events" hidden>
+      <ol class="events" id="events-list"></ol>
+      <div class="empty" id="events-empty" hidden>
+        <p class="empty__title">No bus events</p>
+        <p class="empty__body">Error-state changes, bus-off, overruns and adapter reconnects are listed here as they happen.</p>
+      </div>
+    </div>
+  </section>
+
+  <aside class="tx" aria-labelledby="tx-title">
+    <h2 id="tx-title">Send a frame</h2>
+
+    <div class="seg" role="radiogroup" aria-label="Frame source">
+      <input type="radio" name="txmode" id="mode-raw" value="raw" checked><label for="mode-raw">Raw bytes</label>
+      <input type="radio" name="txmode" id="mode-dbc" value="dbc"><label for="mode-dbc">From DBC</label>
+    </div>
+
+    <form class="txform" id="tx-form" novalidate>
+      <div class="txform__raw" id="raw-fields">
+        <div class="field-row">
+          <div class="fld fld--id">
+            <label for="tx-id">ID (hex)</label>
+            <input class="field measured-input" id="tx-id" name="id" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="300" aria-describedby="tx-help">
+          </div>
+          <div class="fld fld--checks">
+            <label class="check"><input type="checkbox" id="tx-ext" name="ext"> Extended (29-bit)</label>
+            <label class="check"><input type="checkbox" id="tx-rtr" name="rtr"> Remote frame</label>
+          </div>
+        </div>
+        <div class="fld">
+          <label for="tx-data">Data (up to 8 bytes, hex)</label>
+          <input class="field measured-input" id="tx-data" name="data" type="text" autocomplete="off" spellcheck="false" placeholder="DE AD BE EF" aria-describedby="tx-bytes">
+          <p class="hint" id="tx-bytes">0 bytes</p>
+        </div>
+      </div>
+
+      <div class="txform__dbc" id="dbc-fields" hidden>
+        <div class="fld">
+          <label for="tx-msg">Message</label>
+          <select class="field" id="tx-msg" name="message"></select>
+        </div>
+        <div class="signals" id="tx-signals"></div>
+      </div>
+
+      <div class="txform__actions">
+        <button class="btn btn--primary" type="submit" id="send">Send once</button>
+      </div>
+      <div class="repeat">
+        <label for="tx-period">Repeat every</label>
+        <span class="repeat__input"><input class="field measured-input" id="tx-period" name="period" type="number" inputmode="numeric" min="1" max="60000" step="1" value="100"><span class="repeat__unit">ms</span></span>
+        <button class="btn btn--quiet" type="button" id="repeat">Start repeating</button>
+      </div>
+      <p class="help" id="tx-help" aria-live="polite"></p>
+    </form>
+
+    <section class="txlist" aria-labelledby="jobs-title">
+      <h3 id="jobs-title">Repeating</h3>
+      <ul class="jobs" id="jobs"></ul>
+      <p class="txlist__empty" id="jobs-empty">Nothing repeating. Set a period above to send a heartbeat or command on a schedule; it keeps running if this tab is in the background.</p>
+    </section>
+
+    <section class="txlist" aria-labelledby="recent-title">
+      <h3 id="recent-title">Sent this session</h3>
+      <ul class="recent" id="recent"></ul>
+      <p class="txlist__empty" id="recent-empty">Frames you send appear here, ready to send again.</p>
+    </section>
+  </aside>
+</main>
+
+<dialog class="dialog" id="settings" aria-labelledby="settings-title">
+  <form method="dialog" class="dialog__form" id="settings-form" novalidate>
+    <h2 id="settings-title">Bit rate and mode</h2>
+    <p class="dialog__lead">Applying reconnects the adapter. The PCAN-USB runs an 8 MHz CAN clock, so not every rate is exact.</p>
+    <div class="field-row">
+      <div class="fld">
+        <label for="set-bitrate">Bit rate</label>
+        <input class="field measured-input" id="set-bitrate" name="bitrate" type="text" autocomplete="off" spellcheck="false" placeholder="500k">
+      </div>
+      <div class="fld">
+        <label for="set-sp">Sample point</label>
+        <select class="field" id="set-sp" name="sample_point">
+          <option value="auto">Automatic</option>
+          <option value="0.875">87.5 %</option>
+          <option value="0.8">80 %</option>
+          <option value="0.75">75 %</option>
+        </select>
+      </div>
+    </div>
+    <div class="fld">
+      <label for="set-timing">Exact timing (optional, overrides the above)</label>
+      <input class="field measured-input" id="set-timing" name="timing" type="text" autocomplete="off" spellcheck="false" placeholder="brp=2,tseg1=13,tseg2=5,sjw=4">
+    </div>
+    <label class="check"><input type="checkbox" id="set-listen" name="listen_only"> Listen only (no ACKs, no sending)</label>
+    <div class="preview" id="set-preview" aria-live="polite"></div>
+    <div class="dialog__actions">
+      <button class="btn btn--quiet" type="button" id="settings-cancel">Cancel</button>
+      <button class="btn btn--primary" type="submit" id="settings-apply">Apply and reconnect</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="dialog dialog--wide" id="dbc-dialog" aria-labelledby="dbc-title">
+  <div class="dialog__form">
+    <h2 id="dbc-title">DBC files</h2>
+    <p class="dialog__lead">Frames are decoded with the ticked files. A new version replaces the file that has the same message IDs, and edits to a file on disk load within a second.</p>
+    <ul class="dbclist" id="dbc-list"></ul>
+    <label class="drop" id="dbc-drop" for="dbc-file">
+      <input class="visually-hidden" type="file" id="dbc-file" accept=".dbc">
+      <span class="drop__title">Load a new DBC</span>
+      <span class="drop__body">Drop a .dbc file here, or anywhere on the page, or <span class="drop__pick">choose one</span>. It is copied into <span class="measured" id="dbc-folder">the CAN folder</span>.</span>
+    </label>
+    <p class="help" id="dbc-help" aria-live="polite"></p>
+    <div class="dialog__actions">
+      <button class="btn btn--quiet" type="button" id="dbc-close">Done</button>
+    </div>
+  </div>
+</dialog>
+
+<div class="dropveil" id="dropveil" hidden><p>Drop the .dbc file to load it</p></div>
+
+<noscript><p class="notice notice--static">This monitor needs JavaScript to stream frames from the local server.</p></noscript>
+<script src="./app.js" defer></script>
+</body>
+</html>
