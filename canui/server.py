@@ -280,6 +280,8 @@ class Hub:
                 item = bus.recv(timeout=0.1)
             except Exception:
                 item = None
+            if bus is not self.bus:          # replaced while we waited (rate change): drop its leftovers
+                continue
             if isinstance(item, Message):
                 self._ts_offset = item.host_time - item.timestamp
                 self._ingest(self.frame_row(item, "rx"))
